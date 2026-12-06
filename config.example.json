@@ -7,7 +7,7 @@
   "homeLayout": "studio",
   "homeRipple": true,
   "composerRestyle": true,
-  "stepTimelineStyle": "guide",
+  "stepTimelineStyle": "card",
   "workedForSummary": true,
   "mascot": "crab",
   "logoInk": "accent",
@@ -39,12 +39,16 @@
   "conversationFork": true,
   "thoughtTranslate": true,
   "thoughtAutoTranslate": false,
-  "thoughtAutoExpand": false,
+  "thoughtAutoExpand": true,
   "toolbarPluginPin": true,
   "quotaAutoRetry": true,
   "receivePrerelease": false,
   "i18nIgnoreSelectors": [],
-  "pinnedToolbarPlugins": [],
+  "pinnedToolbarPlugins": [
+    "agy-claude-studio/studio",
+    "swarm/swarm_board"
+  ],
   "autoRelaunchWithCdp": true,
-  "exitOnHostClose": false
+  "exitOnHostClose": false,
+  "pollIntervalMs": 2500
 }

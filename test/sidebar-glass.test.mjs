@@ -1,3 +1,4 @@
+import { readStudioHtml } from '../sidecars/studio/main.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,8 +12,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const cdp = require('../src/cdp.js');
 
-const STYLE_CSS = fs.readFileSync(path.join(ROOT_DIR, 'src/style.css'), 'utf8');
-const STUDIO_HTML = fs.readFileSync(path.join(ROOT_DIR, 'sidecars/studio/index.html'), 'utf8');
+const STYLE_CSS = cdp.readCss();
+const STUDIO_HTML = readStudioHtml();
 const CONFIG_EXAMPLE = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'config.example.json'), 'utf8'));
 
 function createHostSandbox() {

@@ -1,12 +1,8 @@
+import cdp from '../src/cdp.js';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, '..');
 
 const metricsMod = await import('../scripts/ops/check-repo-metrics.mjs');
 
@@ -45,7 +41,7 @@ function createMiniDocument() {
 }
 
 function loadScriptBodyRenderer() {
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui-runtime.js'), 'utf8');
+  const src = cdp.readRuntimeBundle();
   const start = src.indexOf('function appendInlineRichText(');
   const end = src.indexOf('function showScriptOutputInChat(');
   assert.ok(start > 0 && end > start, 'Expected script markdown renderer slice in src/ui-runtime.js');
@@ -163,7 +159,7 @@ test('renderScriptOutputBody renders GFM Markdown tables with alignment, escaped
   const list = container.children.find((c) => c.className === 'ag-cs-script-md-list');
   assert.ok(list, 'Expected list after table');
 
-  const css = fs.readFileSync(path.join(REPO_ROOT, 'src', 'style.css'), 'utf8');
+  const css = cdp.readCss();
   assert.match(css, /\.ag-cs-script-md-table-wrap\s*\{/);
   assert.match(css, /\.ag-cs-script-md-table\s*\{/);
 });

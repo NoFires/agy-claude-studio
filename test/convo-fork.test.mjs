@@ -1319,7 +1319,7 @@ test('wiring & CSS hygiene: RUNTIME_PARTS, config schema, locales, MutationObser
     }
   }
 
-  const styleCss = fs.readFileSync(path.join(ROOT_DIR, 'src/style.css'), 'utf8');
+  const styleCss = cdp.readCss();
   const styleNoComments = styleCss.replace(/\/\*[\s\S]*?\*\//g, '');
   assert.equal(/(?:^|[\s,{])(?:\*|div|span|button):has\(/m.test(styleNoComments), false, 'style.css must not use unanchored/wildcard :has()');
   assert.equal(/:has\([^)]*\[role=/.test(styleNoComments), false, 'style.css must not use :has([role=...])');
@@ -1327,7 +1327,7 @@ test('wiring & CSS hygiene: RUNTIME_PARTS, config schema, locales, MutationObser
   assert.ok(styleCss.includes('.ag-cs-fork-btn'));
   assert.ok(styleCss.includes('.ag-cs-fork-toast'));
 
-  const uiRuntime = fs.readFileSync(path.join(ROOT_DIR, 'src/ui-runtime.js'), 'utf8');
+  const uiRuntime = cdp.readRuntimeBundle();
   assert.match(uiRuntime, /attributeFilter:\s*\[[^\]]*'disabled'[^\]]*\]/, 'observer attributeFilter must include disabled');
   assert.ok(styleCss.includes('[data-ag-cs-forked-title="1"]::before'));
   for (const lang of ['zh-CN', 'zh-TW', 'yue', 'en', 'ja']) {
@@ -1570,6 +1570,166 @@ test('runtime: fork click auto-renames new conversation and sidebar rows display
     assert.equal(rowFork.titleWrap.getAttribute('data-ag-cs-forked-title'), null);
     assert.equal(rowFork.a.getAttribute('title'), null);
     assert.equal(rowFork.a.getAttribute('data-ag-cs-fork-tip-owned'), null);
+  } finally {
+    dom.cleanup();
+  }
+});
+
+test('parseSummaryCreatedMs & findNewForksToRename: selects only fresh verbatim/untitled non-battle forks', () => {
+  const nowMs = 1_796_520_000_000;
+  const freshSec = BigInt(Math.floor((nowMs - 5_000) / 1000));
+  const staleSec = BigInt(Math.floor((nowMs - 180_000) / 1000));
+
+  assert.equal(forkCore.parseSummaryCreatedMs({ createdTime: { seconds: freshSec, nanos: 250_000_000 } }), Number(freshSec) * 1000 + 250);
+  assert.equal(forkCore.parseSummaryCreatedMs({ createdTime: new Date(nowMs - 4000).toISOString() }), nowMs - 4000);
+  assert.equal(forkCore.parseSummaryCreatedMs({}), 0);
+
+  const storeState = {
+    trajectorySummaries: {
+      summaries: {
+        'cid-parent': { summary: '代码规范化', annotations: { title: '代码规范化' } },
+        'cid-parent-forked': { summary: 'build (Fork)', annotations: { title: 'build (Fork)' } },
+        // 1. Fresh native fork with verbatim parent title -> MUST rename
+        'cid-new-verbatim': {
+          summary: '代码规范化',
+          annotations: { title: '代码规范化' },
+          forkParentConversationId: 'cid-parent',
+          createdTime: { seconds: freshSec, nanos: 0 },
+        },
+        // 2. Fresh native fork of an already-(Fork) parent -> MUST rename to (Fork 2)
+        'cid-new-chain': {
+          summary: 'build (Fork)',
+          forkParentConversationId: 'cid-parent-forked',
+          createdTime: { seconds: freshSec, nanos: 0 },
+        },
+        // 3. Fresh fork whose user already gave a custom title -> MUST skip
+        'cid-custom-renamed': {
+          summary: '代码规范重构',
+          annotations: { title: '代码规范重构' },
+          forkParentConversationId: 'cid-parent',
+          createdTime: { seconds: freshSec, nanos: 0 },
+        },
+        // 4. Stale historical fork -> MUST skip
+        'cid-stale-fork': {
+          summary: '代码规范化',
+          forkParentConversationId: 'cid-parent',
+          createdTime: { seconds: staleSec, nanos: 0 },
+        },
+        // 5. Known fork -> MUST skip
+        'cid-known-fork': {
+          summary: '代码规范化',
+          forkParentConversationId: 'cid-parent',
+          createdTime: { seconds: freshSec, nanos: 0 },
+        },
+        // 6. Battle mode fork -> MUST skip
+        'cid-battle-fork': {
+          summary: '代码规范化',
+          forkParentConversationId: 'cid-parent',
+          createdTime: { seconds: freshSec, nanos: 0 },
+          trajectoryMetadata: { isBattleModeFork: true },
+        },
+      },
+    },
+  };
+
+  const hits = forkCore.findNewForksToRename({
+    storeState,
+    knownForkIds: new Set(['cid-known-fork']),
+    renamedForkIds: new Set(),
+    nowMs,
+  });
+  assert.deepEqual(
+    hits.map((h) => ({ id: h.cascadeId, src: h.sourceTitle })),
+    [
+      { id: 'cid-new-verbatim', src: '代码规范化' },
+      { id: 'cid-new-chain', src: 'build (Fork)' },
+    ]
+  );
+  assert.equal(forkCore.buildForkedTitle(hits[0].sourceTitle, hits[0].existingTitles), '代码规范化 (Fork)');
+  assert.equal(forkCore.buildForkedTitle(hits[1].sourceTitle, hits[1].existingTitles), 'build (Fork 2)');
+});
+
+test('runtime integration: native host fork auto-renames newly created fork via Redux store even when plugin fork button is hidden and sidebar is collapsed', async () => {
+  const dom = createDomSandbox();
+  const renameCalls = [];
+  const listeners = new Set();
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const state = {
+    trajectorySummaries: {
+      summaries: {
+        'cid-root': { summary: '代码规范化', annotations: { title: '代码规范化' } },
+        // Pre-existing fork present at boot must NOT be touched
+        'cid-preexisting-fork': {
+          summary: '代码规范化',
+          annotations: { title: '代码规范化' },
+          forkParentConversationId: 'cid-root',
+          createdTime: { seconds: BigInt(nowSec - 10), nanos: 0 },
+        },
+      },
+    },
+  };
+  const store = {
+    getState: () => state,
+    dispatch: () => {},
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+  };
+  const svc = {
+    async forkConversation() {
+      return { newCascadeId: 'unused' };
+    },
+    async updateConversationAnnotations(cid, ann, merge) {
+      renameCalls.push({ cid, ann, merge });
+    },
+  };
+  const featureFlags = {
+    get(name) {
+      return name === 'conversationView' ? { conversationForkingEnabled: true } : null;
+    },
+  };
+
+  // No sidebar rows mounted (collapsed sidebar), native fork flag enabled -> plugin button hidden
+  const cv = dom.makeEl('div', {
+    attrs: { 'data-testid': 'conversation-view', 'data-cascade-id': 'cid-root' },
+  });
+  cv.__reactFiber$test = {
+    memoizedProps: { value: svc, store, featureFlags },
+    return: null,
+  };
+  dom.rootEl.__reactFiber$test = {
+    memoizedProps: { value: { store, featureFlags } },
+    return: null,
+  };
+  dom.rootEl.appendChild(cv);
+
+  try {
+    vm.runInNewContext(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, language: 'zh-CN' }), dom.sandbox);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(renameCalls.length, 0, 'pre-existing fork at boot must not be auto-renamed');
+
+    // Simulate Antigravity native Fork button inserting a fresh child conversation into Redux store
+    state.trajectorySummaries.summaries['cid-native-fork-1'] = {
+      summary: '代码规范化',
+      annotations: { title: '代码规范化' },
+      forkParentConversationId: 'cid-root',
+      createdTime: { seconds: BigInt(Math.floor(Date.now() / 1000)), nanos: 0 },
+    };
+    for (const fn of listeners) fn();
+    await new Promise((r) => setTimeout(r, 240));
+
+    assert.deepEqual(JSON.parse(JSON.stringify(renameCalls)), [
+      { cid: 'cid-native-fork-1', ann: { title: '代码规范化 (Fork)' }, merge: true },
+    ]);
+
+    // Triggering another store update must NOT rename the same fork twice
+    for (const fn of listeners) fn();
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(renameCalls.length, 1);
+
+    vm.runInNewContext(cdp.REMOVE_EXPRESSION, dom.sandbox);
   } finally {
     dom.cleanup();
   }

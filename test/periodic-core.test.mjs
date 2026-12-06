@@ -1,3 +1,4 @@
+import cdp from '../src/cdp.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -122,15 +123,23 @@ test('groupModelOptions marks disabled host Gemini 4 models as subscription-lock
   }
 });
 
-test('buildPeriodicSyncPrompt generates self-contained AI Studio sync prompts for zh-CN and en', () => {
-  for (const lang of ['zh-CN', 'en']) {
+test('buildPeriodicSyncPrompt generates self-contained AI Studio sync prompts for zh-CN, zh-TW, yue, and en', () => {
+  assert.ok(cdp.STYLE_PARTS.includes('styles/periodic-selector.css'), 'STYLE_PARTS must include styles/periodic-selector.css');
+  for (const lang of ['zh-CN', 'zh-TW', 'yue', 'en']) {
     const prompt = periodicCore.buildPeriodicSyncPrompt(lang);
+    const lines = prompt.split('\n');
+    const step3 = lines.find((line) => line.startsWith('3.')) || '';
+    const step4 = lines.find((line) => line.startsWith('4.')) || '';
     assert.ok(prompt.includes('aistudio.google.com'), `${lang} includes aistudio.google.com`);
     assert.ok(prompt.includes('H, C, Ne, Ar'), `${lang} includes known symbols`);
     assert.ok(prompt.includes('agy-claude-studio'), `${lang} references repo`);
-    assert.ok(prompt.includes('periodic-core.js'), `${lang} includes periodic-core.js`);
-    assert.ok(prompt.includes('style.css'), `${lang} includes style.css`);
-    assert.ok(prompt.includes('~/.gemini/config/plugins/agy-claude-studio/'), `${lang} includes plugin deploy dir`);
+    assert.ok(step3.includes('src/periodic-core.js'), `${lang} step 3 includes src/periodic-core.js`);
+    assert.ok(step3.includes('src/styles/periodic-selector.css'), `${lang} step 3 includes src/styles/periodic-selector.css`);
+    assert.ok(step3.includes('npm test'), `${lang} step 3 includes npm test`);
+    assert.ok(step3.includes('~/.gemini/config/plugins/agy-claude-studio/'), `${lang} step 3 includes plugin deploy dir`);
+    assert.ok(step4.includes('src/periodic-core.js'), `${lang} step 4 includes src/periodic-core.js`);
+    assert.ok(step4.includes('src/styles/periodic-selector.css'), `${lang} step 4 includes src/styles/periodic-selector.css`);
+    assert.equal(/\bstyle\.css\b/.test(prompt), false, `${lang} must not point to root style.css`);
     assert.equal(/[A-Za-z]:\\/.test(prompt), false, `${lang} contains no hardcoded drive path`);
   }
 });
@@ -365,11 +374,8 @@ test('v2.37.0 plan-locked upgrade group models from modelSorts/groups/clientMode
 });
 
 test('v2.37.0 sidebar conversation drag-into-composer highlight CSS aligns to Tier-1 rounded box without :has()', async () => {
-  const fs = await import('node:fs');
   const path = await import('node:path');
-  const { fileURLToPath } = await import('node:url');
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const css = fs.readFileSync(path.join(root, 'src', 'style.css'), 'utf8');
+  const css = cdp.readCss();
   const ruleMatch = css.match(
     /html\[data-ag-cs-style\]\[data-ag-cs-composer="on"\]\s+\.surface-composer-card\s*>\s*\[data-testid="input-card-drag-highlight"\]\s*\{([^}]*)\}/
   );

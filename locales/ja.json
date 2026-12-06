@@ -4,7 +4,7 @@
   "label": "日本語",
   "bundled": false,
   "agyVersion": "2.38.0",
-  "updatedAt": "2026-12-04",
+  "updatedAt": "2026-12-06",
   "cjkLatinSpacing": false,
   "units": {
     "singleMin": "分",
@@ -2364,6 +2364,9 @@
     "Select Resource(s)": "リソースを選択",
     "Repo": {
       "[role=\"menu\"], [role=\"dialog\"]": "リポジトリ"
+    },
+    "Subtitle": {
+      "[role=\"menu\"], [role=\"dialog\"]": "サブタイトル"
     },
     "Subtitles": {
       "[role=\"menu\"], [role=\"dialog\"]": "サブタイトル"

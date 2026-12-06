@@ -1,3 +1,5 @@
+import { readStudioServerSource } from './helpers/studio-server-source.mjs';
+import { readStudioHtml } from '../sidecars/studio/main.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -177,7 +179,7 @@ test('post-compact fallback tool scan ignores steps at or before the checkpoint'
 
 // ── P1-2 · Sidecar native <select> colour scheme ────────────────────────────
 test('sidecar declares explicit color-scheme per theme and opaque option rules', () => {
-  const html = fs.readFileSync(path.join(root, 'sidecars', 'studio', 'index.html'), 'utf8');
+  const html = readStudioHtml();
   assert.match(html, /:root\s*\{\s*color-scheme:\s*dark;/);
   assert.match(html, /:root:not\(\[data-theme="dark"\]\)\s*\{\s*color-scheme:\s*light;/);
   assert.match(html, /:root\[data-theme="light"\]\s*\{\s*color-scheme:\s*light;/);
@@ -349,7 +351,7 @@ test('sidecar and MCP host call prepareBackgroundProcess only in entrypoint bloc
 });
 
 test('sidecar and MCP host JSON file reads are BOM-safe', () => {
-  const sidecar = fs.readFileSync(path.join(root, 'sidecars', 'studio', 'main.mjs'), 'utf8');
+  const sidecar = readStudioServerSource();
   assert.equal(/JSON\.parse\(readFileSync\(/.test(sidecar), false);
   const host = fs.readFileSync(path.join(root, 'plugin', 'mcp-host.js'), 'utf8');
   assert.equal(/JSON\.parse\(fs\.readFileSync\(/.test(host), false);

@@ -635,10 +635,173 @@ test('performStudioSelfUpdate supports non-git release archive auto-upgrade whil
 });
 
 test('Studio index.html inline script parses cleanly with zero syntax errors', () => {
-  const html = fs.readFileSync(path.resolve('sidecars/studio/index.html'), 'utf8');
+  const html = studioMain.readStudioHtml();
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
   assert.ok(scripts.length >= 1, 'Expected inline script block in sidecars/studio/index.html');
   for (const m of scripts) {
     assert.doesNotThrow(() => new Function(m[1]));
   }
+});
+
+function sidecarPollFixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cs-poll-'));
+  t.after(() => fs.rmSync(dir, { force: true, recursive: true }));
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
+  const summary = { status: 'RUNNING', stepCount: 17, lastModifiedTime: { seconds: 1, nanos: 0 } };
+  const calls = [];
+  const ok = (data) => ({ ok: true, json: async () => data });
+  const data = {
+    GetAllCascadeTrajectories: () => ({ trajectorySummaries: { active: { ...summary } } }),
+    ListConversations: ({ parentConversationId }) => ({
+      conversations: parentConversationId ? [{ id: 'child' }] : [{ id: 'active', state: { runState: 'RUN_STATE_RUNNING' } }],
+    }),
+    GetCascadeTrajectorySteps: () => ({
+      steps: [{ type: 'CORTEX_STEP_TYPE_VIEW_FILE', status: 'CORTEX_STEP_STATUS_RUNNING', viewFile: { absolutePathUri: 'file:///src/a.js' } }],
+    }),
+    GetCascadeTrajectoryGeneratorMetadata: () => ({ generatorMetadata: [{ chatModel: { usage: { inputTokens: 12 } } }] }),
+  };
+  const fetchFn = async (url, init) => {
+    const method = url.split('/').pop();
+    const body = JSON.parse(init.body);
+    calls.push({ method, body });
+    return ok(await data[method](body));
+  };
+  const opts = {
+    env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9001', ANTIGRAVITY_CSRF_TOKEN: 'one' },
+    fetchFn, appDataDir: dir, configDir: dir, conversationId: 'active', allowCdpActiveLookup: false, allowCdpFallback: false,
+  };
+  const inspect = () => studioMain.getConversationInspectorApi(opts);
+  const live = () => studioMain.getLiveTasksApi(opts);
+  const count = (method) => calls.filter((c) => c.method === method).length;
+  return { calls, count, data, opts, inspect, live, summary };
+}
+
+test('sidecar polling shares index reads across endpoints, and reuses only unchanged derived details', async (t) => {
+  const { count, opts, inspect, live, summary } = sidecarPollFixture(t);
+  const poll = () => Promise.all([live(), inspect()]);
+  const counts = () => ['GetAllCascadeTrajectories', 'ListConversations', 'GetCascadeTrajectorySteps',
+    'GetCascadeTrajectoryGeneratorMetadata'].map(count);
+  const [[task, inspector]] = await Promise.all([poll(), poll()]);
+  assert.equal(task.running[0].activity.detail, 'a.js');
+  assert.equal(inspector.context.usedTokens, 12);
+  assert.deepEqual(counts(), [1, 2, 1, 1], 'one summary, separate parent/root lists, one step tail and one GM request');
+  await poll();
+  assert.deepEqual(counts(), [1, 2, 1, 1], 'completed index entries have a short TTL');
+  t.mock.timers.tick(6000);
+  await poll();
+  assert.deepEqual(counts(), [2, 4, 1, 1], 'fresh indexes with the same signature do not reload details');
+
+  for (const [field, value] of [['status', 'CANCELLING'], ['lastModifiedTime', { seconds: 1, nanos: 1 }], ['stepCount', 18]]) {
+    summary[field] = value;
+    t.mock.timers.tick(6000);
+    await poll();
+  }
+  assert.deepEqual(counts(), [5, 10, 4, 4], 'each revision field invalidates the detail');
+  opts.env.ANTIGRAVITY_CSRF_TOKEN = 'two';
+  await poll();
+  opts.env.ANTIGRAVITY_LS_ADDRESS = '127.0.0.1:9002';
+  await poll();
+  const baseFetch = opts.fetchFn;
+  opts.fetchFn = (...args) => baseFetch(...args);
+  await poll();
+  assert.deepEqual(counts(), [8, 16, 7, 7], 'address, credential and transport identities each isolate both cache layers');
+  t.mock.timers.tick(30_001);
+  await poll();
+  assert.deepEqual(counts(), [9, 18, 8, 8], 'even a complete but stuck revision expires');
+});
+
+test('sidecar polling retries failed and empty indexes, step tails and metadata', async (t) => {
+  const { count, data, opts, inspect, live } = sidecarPollFixture(t);
+  const { callLanguageServer } = await import('../sidecars/studio/server/host-services.mjs');
+  const loadSummary = () => callLanguageServer('GetAllCascadeTrajectories', {}, opts);
+  const original = { ...data };
+  data.GetAllCascadeTrajectories = () => { throw new Error('temporarily offline'); };
+  assert.equal((await loadSummary()).ok, false);
+  data.GetAllCascadeTrajectories = () => ({ trajectorySummaries: {} });
+  assert.deepEqual((await loadSummary()).data.trajectorySummaries, {});
+  Object.assign(data, original);
+  data.GetCascadeTrajectorySteps = () => ({ steps: [] });
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [] });
+  assert.equal((await live()).running[0].activity, null);
+  assert.equal((await inspect()).context.available, false);
+  data.GetCascadeTrajectorySteps = data.GetCascadeTrajectoryGeneratorMetadata = () => { throw new Error('retry'); };
+  assert.equal((await live()).running[0].activity, null);
+  assert.equal((await inspect()).context.available, false);
+  Object.assign(data, original);
+  assert.equal((await live()).running[0].activity.detail, 'a.js');
+  assert.equal((await inspect()).context.usedTokens, 12);
+  for (const method of ['GetAllCascadeTrajectories', 'GetCascadeTrajectorySteps', 'GetCascadeTrajectoryGeneratorMetadata']) {
+    assert.equal(count(method), 3, method);
+  }
+  // An action's allowlist must not trust the polling cache, even inside its TTL.
+  data.GetAllCascadeTrajectories = () => ({ trajectorySummaries: {} });
+  const denied = await studioMain.performEnvironmentActionApi({ action: 'reveal', path: opts.appDataDir }, {
+    ...opts, revealFn: () => assert.fail('must not reveal an unlisted workspace'),
+  });
+  assert.equal(denied.error, 'path_not_allowed');
+  assert.equal(count('GetAllCascadeTrajectories'), 4);
+});
+
+test('sidecar polling does not replace newer metadata with a slower old revision', async (t) => {
+  const { count, data, inspect, summary } = sidecarPollFixture(t);
+  let started, release;
+  const reading = new Promise((resolve) => { started = resolve; });
+  data.GetCascadeTrajectoryGeneratorMetadata = () => {
+    started();
+    return new Promise((resolve) => { release = resolve; });
+  };
+  const old = inspect();
+  await reading;
+  summary.lastModifiedTime = { seconds: 2 };
+  t.mock.timers.tick(6000);
+  const gm = (n) => ({ generatorMetadata: [{ chatModel: { usage: { inputTokens: n } } }] });
+  data.GetCascadeTrajectoryGeneratorMetadata = () => gm(22);
+  assert.equal((await inspect()).context.usedTokens, 22);
+  release(gm(11));
+  assert.equal((await old).context.usedTokens, 11);
+  assert.equal((await inspect()).context.usedTokens, 22);
+  assert.equal(count('GetCascadeTrajectoryGeneratorMetadata'), 2);
+});
+
+test('sidecar polling resets the metadata cursor after a truncated tail and evicts old context entries', async (t) => {
+  const { calls, data, opts, inspect, summary } = sidecarPollFixture(t);
+  const gm = (n) => ({ generatorMetadata: Array.from({ length: n }, () => ({ chatModel: { usage: { inputTokens: 12 } } })) });
+  data.GetCascadeTrajectoryGeneratorMetadata = () => gm(7);
+  await inspect();
+  summary.lastModifiedTime = { seconds: 2 };
+  t.mock.timers.tick(6000);
+  data.GetCascadeTrajectoryGeneratorMetadata = (req) => gm(req.generatorMetadataOffset ? 0 : 1);
+  await inspect();
+  summary.lastModifiedTime = { seconds: 3 };
+  t.mock.timers.tick(6000);
+  await inspect();
+  const offsets = () => calls.filter((c) => c.method === 'GetCascadeTrajectoryGeneratorMetadata').map((c) => c.body.generatorMetadataOffset || 0);
+  assert.deepEqual(offsets(), [0, 4, 0, 0], 'after full fallback, the prior offset is not part of the new cursor');
+  for (let i = 0; i < 16; i++) {
+    opts.env.ANTIGRAVITY_CSRF_TOKEN = 'other-' + i;
+    await inspect();
+  }
+  opts.env.ANTIGRAVITY_CSRF_TOKEN = 'one';
+  await inspect();
+  assert.equal(offsets().length, 21, 'bounded context LRU evicts the original credential partition');
+});
+
+test('sidecar polling never pins missing versions or an empty child list', async (t) => {
+  const { calls, count, data, inspect, live, summary } = sidecarPollFixture(t);
+  delete summary.lastModifiedTime;
+  data.ListConversations = ({ parentConversationId }) => ({
+    conversations: parentConversationId ? [] : [{ id: 'active', state: { runState: 'RUN_STATE_RUNNING' } }],
+  });
+  await live();
+  await live();
+  assert.equal(calls.filter((c) => c.body.parentConversationId).length, 2);
+  assert.equal(count('GetCascadeTrajectorySteps'), 1);
+  t.mock.timers.tick(3001);
+  await live();
+  assert.equal(count('GetCascadeTrajectorySteps'), 2, 'a partial revision expires promptly');
+  data.GetAllCascadeTrajectories = () => ({ trajectorySummaries: { other: {} } });
+  t.mock.timers.tick(3001);
+  await inspect();
+  await inspect();
+  assert.equal(count('GetCascadeTrajectoryGeneratorMetadata'), 2, 'no summary for requested id: retry instead of caching');
 });

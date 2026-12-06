@@ -1,6 +1,6 @@
+import { readStudioHtml } from '../sidecars/studio/main.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const cdp = require('../src/cdp.js');
-const STUDIO_HTML = fs.readFileSync(path.join(ROOT_DIR, 'sidecars/studio/index.html'), 'utf8');
+const STUDIO_HTML = readStudioHtml();
 
 function createDockHostSandbox() {
   const observerRecords = [];

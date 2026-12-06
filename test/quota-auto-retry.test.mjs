@@ -1022,7 +1022,7 @@ test('cdp.js registers quota-retry-core.js in RUNTIME_PARTS and REMOVE_EXPRESSIO
   assert.ok(cdp.REMOVE_EXPRESSION.includes('__agCsQuotaRetryCore'));
   assert.ok(cdp.REMOVE_EXPRESSION.includes('.ag-cs-quota-retry-wrap'));
 
-  const css = fs.readFileSync(path.join(ROOT, 'src', 'style.css'), 'utf8');
+  const css = cdp.readCss();
   const sectionIdx = css.indexOf('/* ── Quota Exhausted Banner Auto-Retry Checkbox');
   assert.ok(sectionIdx >= 0, 'Quota Auto-Retry CSS section exists');
   const sectionCss = css.slice(sectionIdx);

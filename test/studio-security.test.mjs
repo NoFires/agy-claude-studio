@@ -1,3 +1,4 @@
+import { readStudioServerSource } from './helpers/studio-server-source.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -6,9 +7,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { getNotifyConfigApi, saveNotifyConfigApi, startStudioSidecar, registerStudioApis, performStudioSelfUpdate, runSubprocessReinject, spawnDetachedSafe, createRemoteLocaleManifestCache, requiresBackendRestart, queryHostSideQuestions, openSideQuestionInHost, getLiveTasksApi } from '../sidecars/studio/main.mjs';
+import { readStudioHtml, getNotifyConfigApi, saveNotifyConfigApi, startStudioSidecar, registerStudioApis, performStudioSelfUpdate, runSubprocessReinject, spawnDetachedSafe, createRemoteLocaleManifestCache, requiresBackendRestart, queryHostSideQuestions, openSideQuestionInHost, getLiveTasksApi } from '../sidecars/studio/main.mjs';
 
 const require = createRequire(import.meta.url);
 const notify = require('../src/notify-core.js');
@@ -28,7 +28,7 @@ test('Studio has matching authenticated POST routes and will not start without a
   registerStudioApis({ api(route, handler, method) { routes.set(route, method); } });
   assert.ok(routes.size >= 20);
   assert.ok([...routes.values()].every((method) => method === 'POST'));
-  const html = fs.readFileSync(new URL('../sidecars/studio/index.html', import.meta.url), 'utf8');
+  const html = readStudioHtml();
   for (const [, route] of html.matchAll(/apiFetch\('(\/api\/[^']+)'/g)) {
     assert.equal(routes.get(route), 'POST', route);
   }
@@ -78,7 +78,7 @@ test('saved notification credentials never echo and ordinary edits preserve them
 }));
 
 test('notification form only sends changed fields and can explicitly clear a hidden value', () => {
-  const html = fs.readFileSync(new URL('../sidecars/studio/index.html', import.meta.url), 'utf8');
+  const html = readStudioHtml();
   const start = html.indexOf('    let notifyLoaded = false;');
   const end = html.indexOf('    function loadActiveTab()', start);
   const ctx = vm.createContext({ renderNotifySection() {} });
@@ -283,6 +283,8 @@ test('requiresBackendRestart only flags persistent backend files and UI refreshe
   for (const file of [
     'plugin/mcp-host.js',
     'sidecars/studio/main.mjs',
+    'sidecars/studio/server/updater.mjs',
+    'sidecars/studio/server/view.html',
     'src/cdp.js',
     'src/lifecycle.js',
     'src/watcher-core.js',
@@ -303,12 +305,17 @@ test('requiresBackendRestart only flags persistent backend files and UI refreshe
   for (const file of [
     'src/ui-runtime.js',
     'src/style.css',
+    'src/runtime/dock.js',
+    'src\\styles\\dock.css',
     'src/usage-core.js',
     'src/effort-core.js',
     'src/i18n-core.js',
     'src/ripple-core.js',
     'src/mascot-core.js',
     'sidecars/studio/index.html',
+    'sidecars/studio/ui/index.template.html',
+    'sidecars/studio/ui/scripts/tabs.js',
+    'sidecars/studio/ui/styles/theme.css',
     'locales/zh-CN.json',
     'skills/studio-doctor/SKILL.md',
     'README.md',
@@ -316,10 +323,46 @@ test('requiresBackendRestart only flags persistent backend files and UI refreshe
     assert.equal(requiresBackendRestart(file), false, `did not expect backend restart for ${file}`);
   }
 
-  const studioHtml = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'sidecars', 'studio', 'index.html'), 'utf8');
+  const studioHtml = readStudioHtml();
   assert.match(
     studioHtml,
     /if \(data\.reinjectOk === false \|\| data\.needsRestart === true\) \{\s*showToast\(t\.upgradeNeedsRestart\);\s*await refreshStatus\(\);\s*return;\s*\}/
+  );
+});
+
+test('Studio legacy index.html serves a self-contained restart transition page while readStudioHtml assembles ui/index.template.html strictly', async () => {
+  const legacyHtml = fs.readFileSync(new URL('../sidecars/studio/index.html', import.meta.url), 'utf8');
+  assert.match(legacyHtml, /<style>[\s\S]+<\/style>/);
+  assert.doesNotMatch(legacyHtml, /<script\b/i, 'legacy transition page must stay zero-JS');
+  assert.doesNotMatch(legacyHtml, /https?:\/\//i, 'legacy transition page must not load external resources');
+  assert.equal(legacyHtml.includes('__STUDIO_STYLES__'), false);
+  assert.equal(legacyHtml.includes('__STUDIO_SCRIPTS__'), false);
+  assert.match(legacyHtml, /重启 Antigravity/);
+  assert.match(legacyHtml, /restart Antigravity/i);
+
+  const assembled = readStudioHtml();
+  assert.equal(assembled.includes('__STUDIO_STYLES__'), false);
+  assert.equal(assembled.includes('__STUDIO_SCRIPTS__'), false);
+  assert.match(assembled, /<style>[\s\S]{50000,}<\/style>/);
+  assert.match(assembled, /<script>[\s\S]{100000,}<\/script>/);
+
+  const { assembleStudioHtml } = await import('../sidecars/studio/server/html-bundle.mjs');
+  const sampleTpl = '<style>\n    /* __STUDIO_STYLES__ */\n</style><script>\n    /* __STUDIO_SCRIPTS__ */\n</script>';
+  const out = assembleStudioHtml(
+    sampleTpl,
+    '/* $& $$ */\n    /* __STUDIO_SCRIPTS__ */\nbody { color: red; }\n',
+    'const price = "$& $$ $1";\n'
+  );
+  assert.ok(out.includes('/* $& $$ */\n    /* __STUDIO_SCRIPTS__ */\nbody { color: red; }\n'));
+  assert.ok(out.includes('const price = "$& $$ $1";\n'));
+  assert.throws(() => assembleStudioHtml('<style></style>', '', ''), /__STUDIO_STYLES__/);
+  assert.throws(
+    () => assembleStudioHtml(
+      '    /* __STUDIO_STYLES__ */\n    /* __STUDIO_STYLES__ */\n    /* __STUDIO_SCRIPTS__ */\n',
+      '',
+      ''
+    ),
+    /__STUDIO_STYLES__/
   );
 });
 
@@ -481,7 +524,7 @@ test('spawnDetachedSafe preserves caller options.env while stripping Sidecar cre
 }));
 
 test('theme-change postMessage listener enforces parent source, origin allowlist, and payload shape', () => {
-  const html = fs.readFileSync(new URL('../sidecars/studio/index.html', import.meta.url), 'utf8');
+  const html = readStudioHtml();
   const originFnMatch = html.match(/function isAllowedParentOrigin\(origin\) \{[\s\S]*?\n    \}/);
   const themeListenerMatch = html.match(/window\.addEventListener\('message', \(ev\) => \{\s*if \(ev\.source !== window\.parent\)[\s\S]*?syncHostThemeAttr[\s\S]*?\n    \}\);/);
   assert.ok(originFnMatch, 'isAllowedParentOrigin must exist');
@@ -521,6 +564,6 @@ test('theme-change postMessage listener enforces parent source, origin allowlist
 });
 
 test('notify test message avoids 0 Token marketing phrasing across languages', () => {
-  const mainSrc = fs.readFileSync(new URL('../sidecars/studio/main.mjs', import.meta.url), 'utf8');
+  const mainSrc = readStudioServerSource();
   assert.doesNotMatch(mainSrc, /\b0\s*extra\s*tokens?\b|\b0[-\s]*Token\b|零\s*Token/i);
 });

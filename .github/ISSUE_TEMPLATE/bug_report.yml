@@ -1,4 +1,4 @@
-name: 缺陷反馈 / Bug Report
+name: （表单）缺陷反馈 / Bug Report
 description: 报告插件异常、界面错位、卡顿或兼容性问题 / Report a bug, UI glitch, freeze, or compatibility issue
 title: "bug: "
 labels: ["bug"]
@@ -25,7 +25,7 @@ body:
     id: plugin_version
     attributes:
       label: Claude Studio 版本 / Plugin Version
-      placeholder: 例如 v2.4.0
+      placeholder: 例如 v2.4.1
     validations:
       required: true
 
@@ -33,7 +33,7 @@ body:
     id: agy_version
     attributes:
       label: Antigravity 版本 / Antigravity Version
-      placeholder: 例如 v2.37.0
+      placeholder: 例如 v2.38.0
     validations:
       required: true
 

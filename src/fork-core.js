@@ -745,6 +745,93 @@
     }
   }
 
+  function parseSummaryCreatedMs(summary) {
+    if (!summary || typeof summary !== 'object') return 0;
+    const ct = summary.createdTime;
+    if (ct == null) return 0;
+    if (typeof ct === 'number') {
+      if (!Number.isFinite(ct) || ct <= 0) return 0;
+      return ct > 1e12 ? ct : ct * 1000;
+    }
+    if (typeof ct === 'bigint') {
+      const n = Number(ct);
+      if (!Number.isFinite(n) || n <= 0) return 0;
+      return n > 1e12 ? n : n * 1000;
+    }
+    if (typeof ct === 'string') {
+      const trimmed = ct.trim();
+      if (!trimmed) return 0;
+      if (/^\d+$/.test(trimmed)) {
+        const n = Number(trimmed);
+        return n > 1e12 ? n : n * 1000;
+      }
+      const parsed = Date.parse(trimmed);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    }
+    if (typeof ct === 'object' && ct.seconds != null) {
+      const sec = typeof ct.seconds === 'bigint' ? Number(ct.seconds) : Number(ct.seconds);
+      const nanos = Number(ct.nanos || 0);
+      if (!Number.isFinite(sec) || sec <= 0) return 0;
+      return sec * 1000 + (Number.isFinite(nanos) ? Math.floor(nanos / 1e6) : 0);
+    }
+    return 0;
+  }
+
+  function findNewForksToRename({
+    storeState,
+    knownForkIds = null,
+    renamedForkIds = null,
+    nowMs = Date.now(),
+    maxAgeMs = 90000,
+  } = {}) {
+    const all = collectAllSummariesFromStoreState(storeState);
+    const ids = Object.keys(all);
+    if (ids.length === 0) return [];
+
+    const existingTitles = [];
+    for (let i = 0; i < ids.length; i += 1) {
+      const t = getConversationDisplayTitle(all[ids[i]]);
+      if (t) existingTitles.push(t);
+    }
+
+    const candidates = [];
+    for (let i = 0; i < ids.length; i += 1) {
+      const cid = ids[i];
+      if (knownForkIds && knownForkIds.has(cid)) continue;
+      if (renamedForkIds && renamedForkIds.has(cid)) continue;
+
+      const summary = all[cid];
+      if (!summary || typeof summary !== 'object') continue;
+      if (summary.trajectoryMetadata?.isBattleModeFork === true) continue;
+
+      const parentId =
+        typeof summary.forkParentConversationId === 'string'
+          ? summary.forkParentConversationId.trim()
+          : '';
+      if (!parentId) continue;
+
+      const createdMs = parseSummaryCreatedMs(summary);
+      if (!createdMs) continue;
+      const ageMs = nowMs - createdMs;
+      if (ageMs < -30000 || ageMs > maxAgeMs) continue;
+
+      const parentTitle = getConversationDisplayTitle(all[parentId]);
+      if (!parentTitle) continue;
+
+      const childTitle = getConversationDisplayTitle(summary);
+      // Only auto-rename when the host kept the child untitled or copied the parent title verbatim.
+      if (childTitle && childTitle.toLowerCase() !== parentTitle.toLowerCase()) continue;
+
+      candidates.push({
+        cascadeId: cid,
+        parentId,
+        sourceTitle: parentTitle,
+        existingTitles,
+      });
+    }
+    return candidates;
+  }
+
   function extractForkLineageMap(storeState) {
     const lineage = new Map();
     const all = collectAllSummariesFromStoreState(storeState);
@@ -790,6 +877,8 @@
     collectAllSummariesFromStoreState,
     buildForkedTitle,
     renameForkedConversation,
+    parseSummaryCreatedMs,
+    findNewForksToRename,
     extractForkLineageMap,
     formatForkParentTooltip,
   };

@@ -4,7 +4,7 @@
   "label": "简体中文",
   "bundled": true,
   "agyVersion": "2.38.0",
-  "updatedAt": "2026-12-04",
+  "updatedAt": "2026-12-06",
   "cjkLatinSpacing": true,
   "units": {
     "singleMin": "分钟",
@@ -2364,6 +2364,9 @@
     "Select Resource(s)": "选择资源",
     "Repo": {
       "[role=\"menu\"], [role=\"dialog\"]": "代码仓库"
+    },
+    "Subtitle": {
+      "[role=\"menu\"], [role=\"dialog\"]": "副标题"
     },
     "Subtitles": {
       "[role=\"menu\"], [role=\"dialog\"]": "副标题"

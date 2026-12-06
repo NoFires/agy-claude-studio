@@ -35,6 +35,7 @@ function createManifest(version = cdp.PLUGIN_VERSION) {
     styleId: cdp.STYLE_ID,
     settingBinding: cdp.SETTING_BINDING,
     parts: cdp.RUNTIME_PARTS,
+    styleParts: cdp.STYLE_PARTS,
     defaultConfig: cdp.DEFAULT_CONFIG,
     validators: VALIDATORS,
     removeExpression: cdp.REMOVE_EXPRESSION,

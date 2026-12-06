@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { verifyNativeToggle } from './native-watcher-toggle.mjs';
+import { verifyNativeToggle } from './helpers/native-watcher-toggle.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -355,6 +355,11 @@ test('unified artifact naming, native plugin payload, and version parity stay co
   assert.ok(names.has('hooks.json'));
   assert.ok(names.has('sidecars/studio/main.mjs'));
   assert.ok(names.has('sidecars/studio/index.html'));
+  assert.ok(names.has('sidecars/studio/ui/index.template.html'));
+  for (const rel of ['sidecars/studio/index.html', 'sidecars/studio/ui/index.template.html']) {
+    const entry = payload.entries.find((e) => e.name === rel);
+    assert.ok(entry && entry.data.length > 0, `Expected non-empty payload entry for ${rel}`);
+  }
   assert.ok(names.has('skills/studio-doctor/SKILL.md'));
   assert.ok(names.has('skills/studio-setup/SKILL.md'));
   assert.ok(names.has('skills/studio-notify/SKILL.md'));
@@ -364,6 +369,8 @@ test('unified artifact naming, native plugin payload, and version parity stay co
   assert.ok(names.has('src/cdp.js'));
   assert.ok(names.has('src/ui-runtime.js'));
   assert.ok(names.has('src/style.css'));
+  for (const part of [...cdp.RUNTIME_PARTS, ...cdp.STYLE_PARTS]) assert.ok(names.has('src/' + part), part);
+  assert.deepEqual(createManifest(pkg.version).styleParts, cdp.STYLE_PARTS);
   assert.ok(names.has('src/i18n-sync.js'));
   assert.equal(names.has('launch.bat'), false, 'Retired flat launch scripts must not be bundled');
   assert.ok(names.has('locales/manifest.json'));
@@ -667,9 +674,9 @@ test(
     try {
       fs.mkdirSync(path.join(watcherDir, 'src'), { recursive: true });
       fs.writeFileSync(path.join(watcherDir, 'manifest.json'), JSON.stringify(createManifest(cdp.PLUGIN_VERSION), null, 2), 'utf8');
-      fs.writeFileSync(path.join(watcherDir, 'src', 'style.css'), fs.readFileSync(path.join(ROOT_DIR, 'src', 'style.css')));
       fs.writeFileSync(path.join(watcherDir, 'config.json'), fs.readFileSync(path.join(ROOT_DIR, 'config.example.json')));
-      for (const part of cdp.RUNTIME_PARTS) {
+      for (const part of [...cdp.RUNTIME_PARTS, ...cdp.STYLE_PARTS]) {
+        fs.mkdirSync(path.dirname(path.join(watcherDir, 'src', part)), { recursive: true });
         fs.writeFileSync(path.join(watcherDir, 'src', part), fs.readFileSync(path.join(ROOT_DIR, 'src', part)));
       }
 
@@ -745,6 +752,8 @@ public static class RevealProbe {
         const nodeHash = cdp.buildInjectExpression().match(/"codeHash":"([^"]+)"/)[1];
         const csHash = injectedExpr.match(/"codeHash":"([^"]+)"/)[1];
         assert.equal(csHash, nodeHash);
+        const cssLiteral = injectedExpr.match(/^    const css = (.*);$/m)[1];
+        assert.equal(JSON.parse(cssLiteral), cdp.readCss());
 
         await verifyNativeToggle({
           file: hostCfgFile,

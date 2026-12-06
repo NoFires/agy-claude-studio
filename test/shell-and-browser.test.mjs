@@ -1,14 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = path.resolve(__dirname, '..');
 const cdp = require('../src/cdp.js');
 
 function createMockDom() {
@@ -280,7 +276,7 @@ function createMockDom() {
 }
 
 test('Bug 1b CSS & CDP: browser-hole compositing stays transparent across all palettes and wcvBrowser / external webview targets are strictly excluded', () => {
-  const css = fs.readFileSync(path.join(ROOT_DIR, 'src', 'style.css'), 'utf8');
+  const css = cdp.readCss();
   const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
   // 1. .agy-shell background override must be guarded against data-has-browser-hole="true"
@@ -347,7 +343,7 @@ test('Bug 1b CSS & CDP: browser-hole compositing stays transparent across all pa
 });
 
 test('Bug 1a & 1c: v2.37.0 inset-shell dock reserves 46px safe-area, uncaps right-cluster padding, clamps aux browser width & notifies host on resize/transition/teardown, and preserves pre-2.37 layout', () => {
-  const css = fs.readFileSync(path.join(ROOT_DIR, 'src', 'style.css'), 'utf8');
+  const css = cdp.readCss();
   const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
   // Verify Bug 1a inset CSS rules

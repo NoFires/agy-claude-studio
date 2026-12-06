@@ -1,16 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const cdp = require('../src/cdp.js');
 const quotaRetryCore = require('../src/quota-retry-core.js');
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // ── 1. formatResumeClockTime & 5-Locale Chat Card Copy ──────────────────────
 
@@ -909,7 +905,7 @@ test('clicking official close ×, disabling quotaAutoRetry, and destroy()/REMOVE
   }
 
   // CSS & REMOVE_EXPRESSION invariants
-  const css = fs.readFileSync(path.join(ROOT, 'src', 'style.css'), 'utf8');
+  const css = cdp.readCss();
   assert.ok(css.includes('[data-ag-cs-quota-slim-active="1"] .ag-cs-crab'), 'Slim banner must hide Clawd crab');
   assert.ok(css.includes('[data-ag-cs-quota-slim-active="1"] .ag-cs-hud-top-bar'), 'Slim banner must hide top context HUD bar');
   assert.ok(css.includes('[data-ag-cs-quota-slim-active="1"] .ag-cs-hud-rim-progress'), 'Slim banner must hide rim progress line');

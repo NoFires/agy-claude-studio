@@ -5,14 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const cdp = require('../src/cdp.js');
 const aiTranslateCore = require('../src/ai-translate-core.js');
 const quotaRetryCore = require('../src/quota-retry-core.js');
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cs-sm-'));
@@ -929,7 +927,7 @@ test('B1: drainThoughtAutoQueue finally does not clobber thoughtAutoActive acros
 
   // Part 2: Evicting oldest thoughtTranslateCache key also evicts thoughtTranslateUiState key
   {
-    const runtimeSrc = fs.readFileSync(path.join(ROOT, 'src', 'ui-runtime.js'), 'utf8');
+    const runtimeSrc = cdp.readRuntimeBundle();
     const fnMatch = runtimeSrc.match(/function setThoughtTranslateCache\([\s\S]*?\n  \}/);
     assert.ok(fnMatch, 'setThoughtTranslateCache must exist in ui-runtime.js');
     const thoughtTranslateCache = new Map();

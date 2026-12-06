@@ -1,3 +1,4 @@
+import { readStudioHtml } from '../sidecars/studio/main.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -80,7 +81,7 @@ test('top quota switch round-trips and stays directly below the metric in all St
   assert.equal(JSON.parse(read('config.example.json'))[key], true);
   const script = cdp.buildConfigScriptExpression({ ...cdp.DEFAULT_CONFIG, pinnedToolbarPlugins: [] }, cdp.computeHash(cdp.readRuntimeBundle()));
   assert.ok(script.length < 3072, `Config script: ${script.length} characters`);
-  const html = read('sidecars/studio/index.html');
+  const html = readStudioHtml();
   const api = vm.runInNewContext(html.slice(html.indexOf('const PALETTE_OPTS ='), html.indexOf('const ALL_SETTINGS_GROUP_IDS ='))
     + '\n' + html.slice(html.indexOf('function isUsageStatsOn(cfg) {'), html.indexOf('function getOptionLabel('))
     + '\n({ TEXTS, GROUP_DEFS, HUD_CHILD_KEYS, SUB_ROW_KEYS, isRowDimmed })');

@@ -26,7 +26,7 @@ Closes #
 - [ ] 已基于最新 `dev` 分支开发，且 PR 目标分支已设为 `dev`
 - [ ] 已在 Node.js `>= 22` 运行 `npm test` 且全部通过（如修改了 `.cs` 安装器源码，已同步验证 `npm run build:installer`）
 - [ ] 涉及运行时 UI / CSS / CDP / Sidecar 的改动，已绑定到对应配置开关，并已在本机真实 Antigravity 窗口完成端到端实测，控制台无新增报错，关闭开关或停用插件后可无损还原
-- [ ] 严格遵守零外部 npm 依赖、MIT 许可证合规，以及 [CONTRIBUTING.md](../CONTRIBUTING.md) 与 [AGENTS.md](../AGENTS.md) 中的代码红线
+- [ ] 严格遵守零外部 npm 依赖、MIT 许可证合规，以及 [CONTRIBUTING.md](https://github.com/eosglyph/agy-claude-studio/blob/dev/CONTRIBUTING.md) 与 [AGENTS.md](https://github.com/eosglyph/agy-claude-studio/blob/dev/AGENTS.md) 中的代码红线
 - [ ] 确认本次 diff 不包含个人隐私路径、API Key、推送密钥或测试临时文件
 
 ## AI 辅助编写声明 / AI-Assisted Contribution

@@ -422,6 +422,7 @@ test('i18n-locales dictionary has unique English keys, complete 5-language rows,
     'Nickname',
     'App',
     'Repo',
+    'Subtitle',
     'Subtitles',
     'Decorations',
   ]);
@@ -838,7 +839,7 @@ test('i18n-sync validates, syncs, checksums, falls back to bundled offline packs
       schemaVersion: 1,
       lang: 'zh-CN',
       agyVersion: '2.38.0',
-      updatedAt: '2026-12-04',
+      updatedAt: '2099-01-01',
       cjkLatinSpacing: true,
       units: { s: '秒', m: '分钟', h: '小时', d: '天', day: '天', hour: '小时', joiner: '' },
       dict: {
@@ -854,7 +855,7 @@ test('i18n-sync validates, syncs, checksums, falls back to bundled offline packs
     const mockManifest = {
       schemaVersion: 1,
       agyVersion: '2.38.0',
-      updatedAt: '2026-12-04',
+      updatedAt: '2099-01-01',
       locales: { 'zh-CN': { file: 'zh-CN.json', sha256: packSha } },
     };
     const mockFetch = async (url) => {
@@ -959,7 +960,7 @@ test('i18n-sync distinguishes active cloud override from remote manifest updates
       label: '简体中文',
       bundled: true,
       agyVersion: '2.38.0',
-      updatedAt: '2026-12-04',
+      updatedAt: '2099-01-01',
       cjkLatinSpacing: true,
       units: { sec: '秒' },
       dict: { Settings: '设置', Preview: '预览' },
@@ -972,7 +973,7 @@ test('i18n-sync distinguishes active cloud override from remote manifest updates
     const newerManifest = {
       schemaVersion: 1,
       agyVersion: '2.38.0',
-      updatedAt: '2026-12-04',
+      updatedAt: '2099-01-01',
       locales: {
         ...bundledManifest.locales,
         'zh-CN': {

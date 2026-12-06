@@ -1,11 +1,8 @@
+import cdp from '../src/cdp.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const css = fs.readFileSync(path.join(root, 'src', 'style.css'), 'utf8');
+const css = cdp.readCss();
 const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
 function extractRuleBody(source, selector) {

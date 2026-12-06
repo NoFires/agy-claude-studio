@@ -13,28 +13,34 @@
 |---|---|---|
 | Runtime | Node.js `>= 22` | Use built-in `fetch`, `WebSocket`, `zlib`, `node:test`. **Zero external npm runtime dependencies.** |
 | License | MIT compliant | Never copy closed-source, unlicensed, or incompatible-license (e.g. GPL/AGPL) code; if reusing permissive MIT-compatible code, retain original copyright/license notices and attribute the source. |
-| Injection Layer | Vanilla JS + CSS via CDP | `src/cdp.js` assembles `RUNTIME_PARTS` + `src/style.css` and injects into Antigravity renderer windows. |
-| Sidecar UI | Native Node HTTP + Single-File HTML | `sidecars/studio/main.mjs` + `sidecars/studio/index.html`. |
+| Injection Layer | Vanilla JS + CSS via CDP | `src/cdp.js` assembles `RUNTIME_PARTS` (`src/runtime/*.js` + `src/ui-runtime.js`) and `STYLE_PARTS` (`src/style.css` + `src/styles/*.css`) and injects into Antigravity renderer windows. |
+| Sidecar UI | Native Node HTTP + Single-Response Assembled HTML | `sidecars/studio/main.mjs` + `server/*.mjs` assemble `ui/index.template.html`, `ui/styles/*.css`, and `ui/scripts/*.js` via `readStudioHtml()`; `sidecars/studio/index.html` is kept as a static bilingual restart-transition fallback for pre-restart legacy processes. |
 | Windows Installer | `.NET Framework 4.x` (`csc.exe`) | **Strict C# 5 syntax only** in `installer/**/*.cs` and `scripts/WindowsFileAction.cs`. |
 | Branching | Base off `dev`, target `dev` | Never open feature/fix PRs directly against `main` (`main` is the release branch). |
 
 ## Repository Map
 
+> Before editing a feature, consult [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the system dataflow diagram and the feature-to-file module map.
+
 ```text
+docs/
+  ARCHITECTURE.md     System architecture diagram, assembly manifests, and feature-to-file module map
 src/
   cdp.js              CDP discovery/injection, DEFAULT_CONFIG, CONFIG_VALIDATORS, sanitizeConfig, REMOVE_EXPRESSION
-  ui-runtime.js       Main renderer runtime (HUD, persistent 3-column dock, mascot, smooth caret, thought translation, menus)
-  style.css           Full theme & component styles
-  *-core.js           Pure logic modules (usage, effort, periodic, i18n, ai-translate, ripple, mascot, notify, scripts, sidecar, watcher, quota-retry, stream-steps)
+  ui-runtime.js       Slim renderer runtime orchestrator (mounts modular parts & exports clearRuntimeDom)
+  runtime/*.js        Modular renderer domains (dock, hud, periodic, effort, thought-translation, quota-retry, menus, etc.)
+  style.css           Base theme tokens & palette entry
+  styles/*.css        Ordered domain stylesheets assembled via cdp.STYLE_PARTS
+  *-core.js           Pure logic modules (usage, effort, periodic, i18n, ai-translate, ripple, mascot, notify, scripts, sidecar, watcher, quota-retry, stream-steps, fork)
   inject.js / remove.js   Manual inject / remove / watcher entrypoints
   lifecycle.js        Cross-platform single-instance lock & PID ownership checks
 plugin/mcp-host.js    Antigravity native MCP host (single-instance CDP watcher lifecycle)
-sidecars/studio/      Sidecar HTTP backend (main.mjs) & 3-tab Studio panel UI (index.html)
+sidecars/studio/      Sidecar HTTP backend (main.mjs + server/*.mjs), assembled UI (ui/index.template.html + ui/styles/*.css + ui/scripts/*.js), and static pre-restart transition fallback (index.html)
 skills/               Built-in Antigravity skills (studio-doctor, studio-setup, studio-notify, studio-translation-protect)
 locales/              Multi-language packs (zh-CN + manifest bundled; other locales fetched on demand)
 installer/            Windows C# 5 installer sources (setup/Program.cs, common/CdpClient.cs, common/MiniJson.cs)
 scripts/              Build, locale pack, changelog, hook, and ops scripts
-test/                 Full node:test suite (test/*.test.mjs)
+test/                 Domain-named node:test suite (test/*.test.mjs), shared helpers (test/helpers/), and hygiene gates (test/gates/)
 ```
 
 ## Verification Commands
@@ -43,6 +49,8 @@ Always run these before opening or updating a PR:
 
 ```bash
 node --check src/cdp.js && node --check src/ui-runtime.js
+npm run test:gates
+npm run test:fast
 npm test
 # Required when touching installer/**/*.cs or scripts/WindowsFileAction.cs:
 npm run build:installer
@@ -59,14 +67,14 @@ For any change touching runtime JS, CSS, CDP, or Sidecar behavior, unit tests wi
 - **Never** bypass host security checks or remove third-party plugin protection rules from `i18n-compat.json`.
 
 ### CSS & Renderer Performance
-- **Never** write unscoped or document-level `:has(...)` selectors in `src/style.css` (e.g., `*:has(...)`, `div:has(...)`), wildcard `:has(... *)`, or high-frequency attribute `:has([role="..."])` (Blink indexes `HasInvalidationSet` by attribute name; PDF.js text-layer spans and large DOM trees can freeze the renderer).
+- **Never** write unscoped or document-level `:has(...)` selectors in `src/style.css` or `src/styles/*.css` (e.g., `*:has(...)`, `div:has(...)`), wildcard `:has(... *)`, or high-frequency attribute `:has([role="..."])` (Blink indexes `HasInvalidationSet` by attribute name; PDF.js text-layer spans and large DOM trees can freeze the renderer).
 - **Never** write wildcard `* { scrollbar-width }` rules. Use targeted JS `data-ag-cs-*` attributes with scoped selectors instead.
 - **Never** benchmark `:has()` CSS A/B performance in a renderer window that previously loaded broad `:has()` rules without a full restart—Blink's `AncestorsOrSiblingsAffectedByHas` DOM flags are sticky until process restart.
 
 ### Host DOM, Runtime & Test Invariants
 - **Never** add unguarded or always-on host injections: every DOM, CSS, or behavioral injection must be explicitly bound to a config toggle (wired through `DEFAULT_CONFIG`, `CONFIG_VALIDATORS`, Studio settings, runtime guards, and `REMOVE_EXPRESSION`), and turning off the toggle or disabling the plugin must cleanly restore native host behavior.
 - **Never** move Antigravity's React-managed DOM nodes or mutate inline `style` directly on `[data-testid="sidecar-iframe-slot"]` (causes React reconciliation conflicts; use custom `data-*` attributes + CSS variables + `!important` overrides).
-- **Never** insert unrelated code between `const FILE_MENU_CLS =` and `function isOwnPluginNode(` in `src/ui-runtime.js` (`test/file-link-action.test.mjs` slices that exact range).
+- **Never** break the file-menu / `isOwnPluginNode` boundary checked by `test/file-link-action.test.mjs` in `src/runtime/chat-actions.js` and `src/ui-runtime.js`.
 - **Never** use `window.electronNative.revealInFilePicker` (it silently no-ops).
 - **Never** forget `fs.realpathSync.native(...)` when comparing temp directory paths in Windows tests (avoids `RUNNER~1` 8.3 short-path mismatches on CI).
 - **Never** let `buildConfigScriptExpression` / refresh expressions in `src/cdp.js` exceed the 2048-character budget checked by `test/cdp-watcher.test.mjs` (keep host-only config keys out of renderer refresh payloads).
@@ -77,6 +85,7 @@ For any change touching runtime JS, CSS, CDP, or Sidecar behavior, unit tests wi
 ### UI Copy & Documentation
 - **Never** use hype marketing phrases or emoji-cluttered headings in user-facing UI, READMEs, or Release notes.
 - **Never** edit `CHANGELOG.md` entries for `v2.1.0 (Upstream)` or earlier upstream history.
+- **Never** add, delete, or rename modular source files (`src/runtime/*`, `src/styles/*`, `src/*-core.js`, `sidecars/studio/server/*`, `sidecars/studio/ui/*`) or change assembly/dataflow architecture without updating [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (verified by `npm run test:gates`).
 - **Never** cram nested bordered cards, heavy dark full-width toasts, or metadata-truncating native `<select>` dropdowns into the narrow (`~220px`) Studio sidecar; follow flat Claude aesthetics (`1px` hairline dividers, generous whitespace, theme-adaptive glass pill toasts).
 
 ## Branch & PR Expectations

@@ -597,7 +597,7 @@ async function startWatchController(options = {}) {
   }
 
   try {
-    fsWatcher = fs.watch(__dirname, (_, filename) => {
+    fsWatcher = fs.watch(__dirname, { recursive: true }, (_, filename) => {
       if (stopped || !filename) return;
       if (filename.startsWith('.')) return;
       if (!/\.(css|js|json)$/i.test(filename)) return;

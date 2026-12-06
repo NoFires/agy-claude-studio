@@ -33,7 +33,6 @@ const PLUGIN_ROOT_FILES = [
 ];
 
 const PLUGIN_SRC_FILES = [
-  'style.css',
   'cdp.js',
   'inject.js',
   'remove.js',
@@ -139,7 +138,7 @@ function collectPluginPayloadFiles(version = cdp.PLUGIN_VERSION) {
   for (const f of PLUGIN_SRC_FILES) {
     addFile(`src/${f}`, false);
   }
-  for (const part of cdp.RUNTIME_PARTS) {
+  for (const part of [...cdp.RUNTIME_PARTS, ...cdp.STYLE_PARTS]) {
     addFile(`src/${part}`, false);
   }
   for (const relDir of PLUGIN_RUNTIME_SUBDIRS) {

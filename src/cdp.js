@@ -7,7 +7,7 @@ const { execFileSync, spawn } = require('child_process');
 
 const STYLE_ID = 'ag-claude-studio-css';
 const LEGACY_STYLE_ID = 'ag-claude-style-css';
-const PLUGIN_VERSION = '2.4.1';
+const PLUGIN_VERSION = '2.4.2';
 const SETTING_BINDING = '__agClaudeStudioSetting';
 const STARTUP_GRACE_SECONDS = 90;
 const IS_MAC = process.platform === 'darwin';
@@ -943,11 +943,58 @@ class CdpSession {
   }
 }
 
+const STYLE_PARTS = [
+  'style.css',
+  'styles/shell-and-home.css',
+  'styles/composer.css',
+  'styles/mascot-and-conversation.css',
+  'styles/settings.css',
+  'styles/token-hud.css',
+  'styles/effort-and-caret.css',
+  'styles/periodic-selector.css',
+  'styles/glass.css',
+  'styles/chat-tools.css',
+  'styles/dock.css',
+  'styles/thought-translation.css',
+  'styles/quota.css',
+  'styles/stream-steps-and-fork.css',
+];
+
 function readCss() {
-  return fs.readFileSync(path.join(__dirname, 'style.css'), 'utf8');
+  return STYLE_PARTS.map((file) => fs.readFileSync(path.join(__dirname, file), 'utf8')).join('');
 }
 
-const RUNTIME_PARTS = ['i18n-locales.js', 'i18n-core.js', 'sidecar-core.js', 'usage-core.js', 'ripple-core.js', 'mascot-core.js', 'crab-assets.js', 'effort-core.js', 'periodic-core.js', 'quota-retry-core.js', 'stream-steps-core.js', 'fork-core.js', 'ui-runtime.js'];
+const RUNTIME_PARTS = [
+  'i18n-locales.js',
+  'i18n-core.js',
+  'sidecar-core.js',
+  'usage-core.js',
+  'ripple-core.js',
+  'mascot-core.js',
+  'crab-assets.js',
+  'effort-core.js',
+  'periodic-core.js',
+  'quota-retry-core.js',
+  'stream-steps-core.js',
+  'fork-core.js',
+  'runtime/theme.js',
+  'runtime/host-and-home.js',
+  'runtime/composer-hud.js',
+  'runtime/context-inspector.js',
+  'runtime/mascot-and-badges.js',
+  'runtime/effort.js',
+  'runtime/periodic-selector.js',
+  'runtime/caret-and-footer.js',
+  'runtime/dock.js',
+  'runtime/composer-layout.js',
+  'runtime/page-translation.js',
+  'runtime/thought-translation.js',
+  'runtime/quota-retry.js',
+  'runtime/stream-steps.js',
+  'runtime/chat-actions.js',
+  'runtime/script-output.js',
+  'ui-runtime.js',
+];
 
 function readRuntimeBundle() {
   return RUNTIME_PARTS.map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
@@ -1254,6 +1301,7 @@ const REMOVE_EXPRESSION = `(() => {
   delete window.__agClaudeStudio;
   delete window.__agClaudeStyle;
   delete window.__agCsI18n;
+  delete globalThis.__agCsRuntimeParts;
   delete globalThis.__agCsUiMain;
   delete globalThis.__agCsCrabAssets;
   delete globalThis.__agCsMascotCore;
@@ -2435,6 +2483,7 @@ module.exports = {
   SETTING_BINDING,
   STARTUP_GRACE_SECONDS,
   RUNTIME_PARTS,
+  STYLE_PARTS,
   PLUGIN_DATA_DIR,
   STATE_DIR,
   PORT_FILE,

@@ -4,7 +4,7 @@
   "label": "繁體中文",
   "bundled": false,
   "agyVersion": "2.38.0",
-  "updatedAt": "2026-12-04",
+  "updatedAt": "2026-12-06",
   "cjkLatinSpacing": true,
   "units": {
     "singleMin": "分鐘",
@@ -2364,6 +2364,9 @@
     "Select Resource(s)": "選取資源",
     "Repo": {
       "[role=\"menu\"], [role=\"dialog\"]": "程式碼存放庫"
+    },
+    "Subtitle": {
+      "[role=\"menu\"], [role=\"dialog\"]": "副標題"
     },
     "Subtitles": {
       "[role=\"menu\"], [role=\"dialog\"]": "副標題"

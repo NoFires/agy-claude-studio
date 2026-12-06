@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const cdp = require('../src/cdp.js');
-const runtime = readFileSync(new URL('../src/ui-runtime.js', import.meta.url), 'utf8');
+const runtime = cdp.readRuntimeBundle();
 const fileMenu = runtime.slice(runtime.indexOf("  const FILE_MENU_CLS ="), runtime.indexOf('  function isOwnPluginNode('));
 
 function makeMenuContext() {
@@ -33,6 +33,11 @@ function makeMenuContext() {
     cfg: { fileLinkContextMenu: true, binding: '__binding' }, destroyed: false, isOwnPluginNode: () => false,
     nodeContains: () => false,
   });
+  context.runtime = vm.runInContext(`({
+    get cfg() { return cfg; },
+    get destroyed() { return destroyed; },
+    get openFileMenu() { return openFileMenu; }
+  })`, context);
   const api = vm.runInContext(fileMenu + '\n({ onDocContextMenu, closeFileLinkMenu, clearFileLinkToast })', context);
   return { api, context, body, copied };
 }

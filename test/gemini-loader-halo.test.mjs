@@ -1,12 +1,9 @@
+import cdp from '../src/cdp.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const css = fs.readFileSync(path.join(root, 'src', 'style.css'), 'utf8');
-const runtime = fs.readFileSync(path.join(root, 'src', 'ui-runtime.js'), 'utf8');
+const css = cdp.readCss();
+const runtime = cdp.readRuntimeBundle();
 const ON = 'html[data-ag-cs-style][data-ag-cs-gemini-loader="on"]';
 
 test('gemini loader: 12-tick halo ring mask carries 12 rounded ticks fading 0.16 -> 1.0', () => {
@@ -61,5 +58,5 @@ test('gemini loader: every rule is gated on the on-attribute, off restores nativ
   const selectorLines = block.split(/\r?\n/).filter((l) => /^(html\[|  html\[)/.test(l));
   assert.ok(selectorLines.length > 10);
   assert.ok(selectorLines.every((l) => l.trim().startsWith(ON)), 'all selectors scoped to gemini-loader="on"');
-  assert.match(runtime, /data-ag-cs-gemini-loader',\s*cfg\.geminiLoader === false \? 'off' : 'on'/);
+  assert.match(runtime, /data-ag-cs-gemini-loader',\s*runtime\.cfg\.geminiLoader === false \? 'off' : 'on'/);
 });

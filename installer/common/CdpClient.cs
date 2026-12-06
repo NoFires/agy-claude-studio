@@ -39,6 +39,7 @@ namespace AgyClaudeStudio
         public string StyleId;
         public string SettingBinding;
         public List<string> Parts;
+        public List<string> StyleParts = new List<string> { "style.css" };
         public Dictionary<string, object> DefaultConfig;
         public Dictionary<string, object> Validators;
         public string RemoveExpression;
@@ -48,7 +49,7 @@ namespace AgyClaudeStudio
             string manifestPath = Path.Combine(baseDir, "manifest.json");
             Dictionary<string, object> raw = MiniJson.ParseObject(File.ReadAllText(manifestPath, Encoding.UTF8));
             PluginManifest m = new PluginManifest();
-            m.Version = GetString(raw, "version", "2.4.1");
+            m.Version = GetString(raw, "version", "2.4.2");
             m.StyleId = GetString(raw, "styleId", "ag-claude-studio-css");
             m.SettingBinding = GetString(raw, "settingBinding", "__agClaudeStudioSetting");
             m.RemoveExpression = GetString(raw, "removeExpression", "");
@@ -61,6 +62,17 @@ namespace AgyClaudeStudio
                     string s = partsObj[i] as string;
                     if (!string.IsNullOrEmpty(s)) m.Parts.Add(s);
                 }
+            }
+            List<object> styles = raw.ContainsKey("styleParts") ? raw["styleParts"] as List<object> : null;
+            if (styles != null && styles.Count > 0)
+            {
+                m.StyleParts.Clear();
+                foreach (object part in styles)
+                {
+                    string file = part as string;
+                    if (!string.IsNullOrEmpty(file)) m.StyleParts.Add(file);
+                }
+                if (m.StyleParts.Count == 0) m.StyleParts.Add("style.css");
             }
             m.DefaultConfig = raw.ContainsKey("defaultConfig") && raw["defaultConfig"] is Dictionary<string, object>
                 ? (Dictionary<string, object>)raw["defaultConfig"]
@@ -607,6 +619,7 @@ namespace AgyClaudeStudio
 
         private static string ResolveRuntimeAssetPath(string baseDir, string fileName)
         {
+            fileName = fileName.Replace('/', Path.DirectorySeparatorChar);
             string srcPath = Path.Combine(Path.Combine(baseDir, "src"), fileName);
             if (File.Exists(srcPath)) return srcPath;
             return Path.Combine(baseDir, fileName);
@@ -623,9 +636,17 @@ namespace AgyClaudeStudio
             return sb.ToString();
         }
 
+        public static string ReadCssBundle(string baseDir, PluginManifest manifest)
+        {
+            StringBuilder css = new StringBuilder();
+            foreach (string file in manifest.StyleParts)
+                css.Append(File.ReadAllText(ResolveRuntimeAssetPath(baseDir, file), Encoding.UTF8));
+            return css.ToString();
+        }
+
         public static void ReadBundleAndCssHashes(string baseDir, PluginManifest manifest, out string codeHash, out string cssHash)
         {
-            string css = File.ReadAllText(ResolveRuntimeAssetPath(baseDir, "style.css"), Encoding.UTF8);
+            string css = ReadCssBundle(baseDir, manifest);
             string bundle = ReadRuntimeBundle(baseDir, manifest);
             codeHash = ComputeHash(bundle);
             cssHash = ComputeHash(css);
@@ -702,7 +723,7 @@ namespace AgyClaudeStudio
         public static string BuildInjectExpression(string baseDir, PluginManifest manifest)
         {
             Dictionary<string, object> config = ReadConfig(baseDir, manifest);
-            string css = File.ReadAllText(ResolveRuntimeAssetPath(baseDir, "style.css"), Encoding.UTF8);
+            string css = ReadCssBundle(baseDir, manifest);
             string bundle = ReadRuntimeBundle(baseDir, manifest);
             string codeHash = ComputeHash(bundle);
 

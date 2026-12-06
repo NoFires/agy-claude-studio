@@ -761,12 +761,20 @@ namespace AgyClaudeStudio.Watcher
                 try
                 {
                     fsw = new FileSystemWatcher(_baseDir);
-                    fsw.IncludeSubdirectories = false;
+                    fsw.IncludeSubdirectories = true;
                     fsw.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime;
                     FileSystemEventHandler onFsChange = (sender, e) =>
                     {
                         string name = e.Name;
                         if (string.IsNullOrEmpty(name) || name.StartsWith(".", StringComparison.Ordinal)) return;
+                        string relative = name.Replace(Path.DirectorySeparatorChar, '/');
+                        if (relative.IndexOf('/') >= 0)
+                        {
+                            string asset = relative.StartsWith("src/", StringComparison.OrdinalIgnoreCase)
+                                ? relative.Substring(4) : relative;
+                            if (!ContainsPathIgnoreCase(manifest.Parts, asset) &&
+                                !ContainsPathIgnoreCase(manifest.StyleParts, asset)) return;
+                        }
                         if (!name.EndsWith(".css", StringComparison.OrdinalIgnoreCase) &&
                             !name.EndsWith(".js", StringComparison.OrdinalIgnoreCase) &&
                             !name.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
@@ -1065,6 +1073,22 @@ namespace AgyClaudeStudio.Watcher
                 try { mutex.Dispose(); } catch { }
             }
             return 0;
+        }
+
+        private static bool ContainsPathIgnoreCase(List<string> list, string target)
+        {
+            if (list == null || string.IsNullOrEmpty(target)) return false;
+            string normTarget = target.Replace('\\', '/');
+            for (int i = 0; i < list.Count; i++)
+            {
+                string item = list[i];
+                if (string.IsNullOrEmpty(item)) continue;
+                if (string.Equals(item.Replace('\\', '/'), normTarget, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }

@@ -3447,6 +3447,13 @@
       { '[role="menu"], [role="dialog"]': 'リポジトリ' },
     ],
     [
+      'Subtitle',
+      { '[role="menu"], [role="dialog"]': '副标题' },
+      { '[role="menu"], [role="dialog"]': '副標題' },
+      { '[role="menu"], [role="dialog"]': '副標題' },
+      { '[role="menu"], [role="dialog"]': 'サブタイトル' },
+    ],
+    [
       'Subtitles',
       { '[role="menu"], [role="dialog"]': '副标题' },
       { '[role="menu"], [role="dialog"]': '副標題' },

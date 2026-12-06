@@ -1,6 +1,6 @@
+import { readStudioHtml } from '../sidecars/studio/main.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
@@ -34,7 +34,7 @@ test('CONFIG_VALIDATORS and sanitizeConfig accept explicit dark palettes while s
 });
 
 test('style.css forces pure dark tokens for obsidian-dark & claude-dark and guards all body.theme-light overrides', () => {
-  const css = fs.readFileSync(path.join(ROOT_DIR, 'src', 'style.css'), 'utf8');
+  const css = cdp.readCss();
 
   // 1a Obsidian Dark explicit selectors & key dark tokens (and NO obsidian/claude rule forcing dark)
   assert.doesNotMatch(
@@ -361,7 +361,7 @@ test('ui-runtime treats claude-dark and obsidian-dark as dark theme even under b
 });
 
 test('Studio sidecar HTML exposes all 5 palettes in all 5 locales and syncs data-theme="dark" for explicit dark palettes', () => {
-  const html = fs.readFileSync(path.join(ROOT_DIR, 'sidecars', 'studio', 'index.html'), 'utf8');
+  const html = readStudioHtml();
 
   // Verify PALETTE_OPTS across all 5 languages
   const optsMatch = html.match(/const PALETTE_OPTS = (\{[\s\S]*?\n\s*\});/);

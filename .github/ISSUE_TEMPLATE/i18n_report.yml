@@ -1,4 +1,4 @@
-name: 汉化与翻译保护 / Localization & i18n
+name: （表单）汉化与翻译保护 / Localization & i18n
 description: 反馈漏翻词条、译文优化，或第三方插件被误翻请求加入保护名单 / Report missing/awkward translations or plugin protection
 title: "i18n: "
 labels: ["i18n"]
@@ -38,7 +38,7 @@ body:
     id: version
     attributes:
       label: Claude Studio 与 Antigravity 版本 / Versions
-      placeholder: 例如 Claude Studio v2.4.0 · Antigravity v2.37.0
+      placeholder: 例如 Claude Studio v2.4.1 · Antigravity v2.38.0
     validations:
       required: true
 

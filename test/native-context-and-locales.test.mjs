@@ -15,7 +15,7 @@ const cdp = require('../src/cdp.js');
 const i18nCore = require('../src/i18n-core.js');
 const i18nLocales = require('../src/i18n-locales.js');
 
-const STYLE_CSS = fs.readFileSync(path.join(ROOT_DIR, 'src/style.css'), 'utf8');
+const STYLE_CSS = cdp.readCss();
 
 function createMiniDom() {
   function matchSingle(el, raw) {

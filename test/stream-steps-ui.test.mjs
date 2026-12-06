@@ -1,18 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = path.resolve(__dirname, '..');
 const cdp = require('../src/cdp.js');
 const core = require('../src/stream-steps-core.js');
 
-const STYLE_CSS = fs.readFileSync(path.join(ROOT_DIR, 'src/style.css'), 'utf8');
+const STYLE_CSS = cdp.readCss();
 
 function makeGenericStep(toolName, { hidden = false, icon = '', aggregationKey = '', title = '', toolSource = 1, argumentsJson = '' } = {}) {
   return {

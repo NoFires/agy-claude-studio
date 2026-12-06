@@ -126,6 +126,7 @@ function createMockCdpServer({ evaluateDelayMs = 0, pageIds = ['PAGE_MOCK'] } = 
               events.push(event);
               let result = {};
               if (msg.method === 'Page.addScriptToEvaluateOnNewDocument') {
+                event.nestedEdit = msg.params.source.match(/phase-one-watch-(runtime|styles)/g) || [];
                 result = { identifier: event.id = 'script-' + events.length };
               } else if (msg.method === 'Page.removeScriptToEvaluateOnNewDocument') {
                 event.id = msg.params.identifier;
@@ -177,10 +178,11 @@ function stageTempRuntimeDir() {
   const srcFiles = [
     'cdp.js',
     'inject.js',
-    'style.css',
+    ...cdp.STYLE_PARTS,
     ...cdp.RUNTIME_PARTS,
   ];
   for (const f of srcFiles) {
+    fs.mkdirSync(path.dirname(path.join(srcDir, f)), { recursive: true });
     fs.copyFileSync(path.join(ROOT_DIR, 'src', f), path.join(srcDir, f));
   }
   return dir;
@@ -319,6 +321,12 @@ for (const mode of ['cli', 'controller']) {
       set(true);
       await waitFor(() => mock.events.slice(count).filter(e => e.cleanup === false).length === 2);
       assert.ok(mock.events.slice(count).every(e => e.page.endsWith('/NEW_HOST')));
+      for (const [folder, file] of [['runtime', 'dock.js'], ['styles', 'dock.css']]) {
+        const marker = 'phase-one-watch-' + folder;
+        const before = mock.events.length;
+        fs.appendFileSync(path.join(dir, 'src', folder, file), '\n/* ' + marker + ' */\n');
+        await waitFor(() => mock.events.slice(before).some(event => event.nestedEdit?.includes(marker)));
+      }
     } finally { await killAndWait(child); await mock.close(); cleanupTempDir(dir); }
   });
 }

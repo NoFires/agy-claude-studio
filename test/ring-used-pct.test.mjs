@@ -1,6 +1,6 @@
+import { readStudioHtml } from '../sidecars/studio/main.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
@@ -599,7 +599,7 @@ test('ui-runtime renders ringMode (context/context-used/quota/quota-used), hudTo
 });
 
 test('Studio settings UI exposes 5-option ringMode, host path hint for nativeContextRing, and hudTopBarMode sub-option across all 5 languages', () => {
-  const html = fs.readFileSync(path.join(ROOT, 'sidecars', 'studio', 'index.html'), 'utf8');
+  const html = readStudioHtml();
   const i18nStart = html.indexOf('const PALETTE_OPTS =');
   const groupEnd = html.indexOf('const ALL_SETTINGS_GROUP_IDS =');
   assert.ok(i18nStart > 0 && groupEnd > i18nStart);

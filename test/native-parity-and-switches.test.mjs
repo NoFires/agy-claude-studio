@@ -1,6 +1,6 @@
+import { readStudioHtml } from '../sidecars/studio/main.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
@@ -11,9 +11,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const cdp = require('../src/cdp.js');
 
-const RUNTIME = fs.readFileSync(path.join(ROOT_DIR, 'src/ui-runtime.js'), 'utf8');
-const STYLE_CSS = fs.readFileSync(path.join(ROOT_DIR, 'src/style.css'), 'utf8');
-const STUDIO_HTML = fs.readFileSync(path.join(ROOT_DIR, 'sidecars/studio/index.html'), 'utf8');
+const RUNTIME = cdp.readRuntimeBundle();
+const STYLE_CSS = cdp.readCss();
+const STUDIO_HTML = readStudioHtml();
 
 const ALL_OFF_CONFIG = {
   ...cdp.DEFAULT_CONFIG,
@@ -887,7 +887,7 @@ test('disabled orchestrator removes its switch before any Fiber access or model 
   const end = RUNTIME.indexOf('\n  }', start) + 4;
   let removals = 0;
   const sync = vm.runInNewContext(`(${RUNTIME.slice(start, end)})`, {
-    cfg: ALL_OFF_CONFIG, isEffortSliderEnabled: () => false,
+    runtime: { cfg: ALL_OFF_CONFIG }, isEffortSliderEnabled: () => false,
     periodicCore: { resolveOrchestratorState: assert.fail }, getModelFiberProps: assert.fail,
     rememberStandardModel: assert.fail, localStorage: { getItem: assert.fail, setItem: assert.fail },
   });
@@ -901,6 +901,7 @@ test('pre-DOM destroy removes both readiness listeners and cannot start a later 
   const dom = createDomSandbox();
   const ctx = vm.createContext(dom.sandbox);
   vm.runInContext(cdp.readRuntimeBundle(), ctx);
+  assert.equal(Object.hasOwn(dom.sandbox, '__agCsRuntimeParts'), false);
   dom.document.documentElement = null;
   dom.sandbox.__agCsUiMain(cdp.DEFAULT_CONFIG);
   assert.equal(dom.resources().document, 2);

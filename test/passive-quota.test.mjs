@@ -1,15 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 import { createPassiveQuotaSandbox } from './helpers/passive-quota-sandbox.mjs';
 
 const require = createRequire(import.meta.url);
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..');
 const cdp = require('../src/cdp');
 const i18nLocales = require('../src/i18n-locales');
 
@@ -293,7 +288,7 @@ test('all 5 locales provide passive quota empty, source, and cooldown messages',
 });
 
 test('style.css keeps turns/sub/tool/quota lists in vertical column rule detached from .ag-cs-ctx-sec-head', () => {
-  const css = fs.readFileSync(path.join(ROOT, 'src', 'style.css'), 'utf8');
+  const css = cdp.readCss();
   // 1. .ag-cs-ctx-turns-list, .ag-cs-ctx-sub-list, .ag-cs-ctx-tool-list, .ag-cs-ctx-quota-list share flex-direction: column
   const listRule = css.match(
     /\.ag-cs-ctx-turns-list,\s*\.ag-cs-ctx-sub-list,\s*\.ag-cs-ctx-tool-list,\s*\.ag-cs-ctx-quota-list\s*\{([^}]+)\}/,
@@ -776,7 +771,7 @@ test('readFailed modelQuotaApi cache does not overwrite valid manual snapshot ev
 });
 
 test('style.css defines .ag-cs-ctx-quota-members badge styling with nowrap and help cursor', () => {
-  const css = fs.readFileSync(path.join(ROOT, 'src', 'style.css'), 'utf8');
+  const css = cdp.readCss();
   const membersRule = css.match(/\.ag-cs-ctx-quota-members\s*\{([^}]+)\}/);
   assert.ok(membersRule, 'Expected .ag-cs-ctx-quota-members rule in src/style.css');
   assert.match(membersRule[1], /margin-left:\s*auto/);
