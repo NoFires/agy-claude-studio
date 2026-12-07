@@ -592,6 +592,8 @@
                   ? cpCopy.dev
                   : presetMode === 'continue'
                   ? cpCopy.continue
+                  : presetMode === 'handoff'
+                  ? cpCopy.handoff
                   : String(cfg.compactCustomText || '');
               const box = document.createElement('div');
               box.className = 'compact-preset-box';

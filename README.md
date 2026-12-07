@@ -147,7 +147,7 @@ In Antigravity chat, type `@Claude Studio` (`@[plugin:agy-claude-studio]`) and d
 | `pinRightPane` | `'studio'` | Pin Claude Studio as an independent far-right 3rd column (`'studio'` \| `'off'`) |
 | `stepTimelineStyle` | `'card'` | Stream reasoning & tool step visuals (`'card'` \| `'guide'` \| `'off'`) |
 | `effortSliderStyle` | `'chatgpt'` | 60fps effort slider style (`'chatgpt'` \| `'claude'` \| `'off'`) |
-| `compactPreset` | `'clean'` | Default `/compact` preset (`'empty'` \| `'clean'` \| `'dev'` \| `'continue'` \| `'custom'`) |
+| `compactPreset` | `'clean'` | Default `/compact` preset (`'empty'` \| `'clean'` \| `'dev'` \| `'continue'` \| `'handoff'` \| `'custom'`) |
 | `ringMode` / `nativeContextRing` | `'quota'` / `'auto'` | Bottom-right 5h/7d quota or context ring and native context ring pairing |
 | `thoughtTranslate` | `true` | On-demand translation of expandable thought summaries |
 | `quotaAutoRetry` | `true` | Automatic backoff retry and unified quota cards on model quota exhaustion |

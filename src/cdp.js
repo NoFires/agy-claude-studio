@@ -235,7 +235,7 @@ const CONFIG_VALIDATORS = {
   sidebarExtensionsSection: 'boolean',
   placeholderStyle: ['studio', 'host'],
   compactEnhance: 'boolean',
-  compactPreset: ['empty', 'clean', 'dev', 'continue', 'custom'],
+  compactPreset: ['empty', 'clean', 'dev', 'continue', 'handoff', 'custom'],
   periodicSelector: 'boolean',
   orchestratorSwitch: 'boolean',
   pluginPageTranslate: 'boolean',
