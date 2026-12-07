@@ -865,7 +865,7 @@
           else delete next.deleted;
           merged[id] = next;
           usageRecords.set(id, next);
-        } else {
+        } else if (!isDeleted) {
           const cur = usageRecords.get(id);
           if (cur && typeof cur === 'object') merged[id] = cur;
         }

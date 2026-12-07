@@ -1973,6 +1973,7 @@ test('Manual failure does not pollute passive cooldown, closing Studio Home stop
     sharedStorage.setItem(rollupKey, JSON.stringify({
       sharedChat: { cascadeId: 'sharedChat', calls: 10, days: { '2026-12-06': { total: 100 } }, lastModifiedSec: 1000 },
       prunedByA: { cascadeId: 'prunedByA', calls: 1, days: { '2026-12-01': { total: 10 } }, lastModifiedSec: 100, deleted: true },
+      prunedActiveByA: { cascadeId: 'prunedActiveByA', calls: 2, days: { '2026-12-01': { total: 20 } }, lastModifiedSec: 120 },
     }));
     const summariesA = {
       winA: { stepCount: 500, lastModifiedTime: { seconds: 1796600000 } },
@@ -1989,13 +1990,14 @@ test('Manual failure does not pollute passive cooldown, closing Studio Home stop
     const a = rendererHarness({ svc, summaries: summariesA, storage: sharedStorage, usage: usageCore });
     const b = rendererHarness({ svc, summaries: summariesB, storage: sharedStorage, usage: usageCore });
     await a.runtime.fetchActiveConvo('winA');
-    // Simulate Window A updating sharedChat to 80 calls and pruning prunedByA on disk.
+    // Simulate Window A updating sharedChat to 80 calls and pruning prunedByA & prunedActiveByA on disk.
     const onDisk = JSON.parse(sharedStorage.getItem(rollupKey));
     onDisk.sharedChat = { ...onDisk.sharedChat, calls: 80, lastModifiedSec: 2000 };
     delete onDisk.prunedByA;
+    delete onDisk.prunedActiveByA;
     sharedStorage.setItem(rollupKey, JSON.stringify(onDisk));
 
-    // Window B marks sharedChat deleted (missing from summariesB) and saves winB.
+    // Window B marks sharedChat & prunedActiveByA deleted (missing from summariesB) and saves winB.
     await b.runtime.refreshUsageRollup(true);
     await b.runtime.fetchActiveConvo('winB');
     const saved = JSON.parse(sharedStorage.getItem(rollupKey));
@@ -2003,6 +2005,7 @@ test('Manual failure does not pollute passive cooldown, closing Studio Home stop
     assert.equal(saved.sharedChat.calls, 80, 'deleted flag patch must preserve newer usage count on disk');
     assert.equal(saved.sharedChat.deleted, true);
     assert.equal(Object.hasOwn(saved, 'prunedByA'), false, 'unrelated save must not resurrect record pruned by another window');
+    assert.equal(Object.hasOwn(saved, 'prunedActiveByA'), false, 'deleted flag patch must not resurrect record pruned by another window');
   }
 
   // 4. Midnight date rollover invalidates both rollup aggregation cache and non-forced renderHomePanel DOM.
