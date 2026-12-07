@@ -247,7 +247,7 @@
 
       const formatActivity = (act, runState) => {
         if (runState === 'RUN_STATE_CANCELLING') return { tag: c.liveCancellingTag, cls: 'is-waiting' };
-        const kind = act?.kind && act.kind !== 'running' ? act.kind : 'waiting_ttft';
+        const kind = typeof act?.kind === 'string' ? act.kind : 'running';
         const isTradZh = lang === 'zh-TW' || lang === 'yue';
         const mapZh = {
           waiting_ttft: [isTradZh ? '等待首字' : '等待首字', 'is-thinking'],
@@ -301,7 +301,7 @@
           running: [c.liveRunningTag, ''],
         };
         const tbl = lang === 'en' ? mapEn : lang === 'ja' ? mapJa : mapZh;
-        const pair = tbl[kind] || tbl.running;
+        const pair = Object.hasOwn(tbl, kind) ? tbl[kind] : tbl.running;
         return { tag: pair[0], cls: pair[1] };
       };
 

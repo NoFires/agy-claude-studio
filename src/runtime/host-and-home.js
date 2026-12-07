@@ -85,12 +85,27 @@
       // Immutable Redux slices: unrelated dispatches cost a pair of identity checks.
       if (unread.primary === primary && unread.fallback === fallback && unread.store === cachedStore) return;
       const previous = unread.store === cachedStore ? unread.running : null;
+      const unwrap = (entry) => entry?.summary && typeof entry.summary === 'object' ? entry.summary : entry;
+      const sideQuestionIds = new Set();
+      for (const source of [primary, fallback]) {
+        for (const entry of Object.values(source || {})) {
+          const annotations = unwrap(entry)?.annotations;
+          if (Array.isArray(annotations?.sideQuestionCascadeIds)) {
+            for (const id of annotations.sideQuestionCascadeIds) sideQuestionIds.add(id);
+          }
+          for (const id of Object.keys(annotations?.sideQuestionTitles || {})) sideQuestionIds.add(id);
+        }
+      }
       const running = new Map();
       let completed = 0;
       const visit = (id, entry, source) => {
-        const sum = entry?.summary && typeof entry.summary === 'object' ? entry.summary : entry;
+        const sum = unwrap(entry);
+        if (sideQuestionIds.has(id) || sum?.isSideQuestion ||
+            sum?.trajectoryMetadata?.subagentSpec || sum?.trajectoryMetadata?.parentConversationId) return;
         const status = sum?.status;
-        if (status === 2 || /^(?:(?:CASCADE_(?:RUN_)?STATUS|RUN_STATE)_)?RUNNING$/i.test(status)) {
+        if (status === 2 || /^(?:(?:CASCADE_(?:RUN_)?STATUS|RUN_STATE)_)?RUNNING$/i.test(status) ||
+            sum?.notFullyIdle || sum?.fullyIdle === false ||
+            sum?.hasRunningSubagents === true || sum?.hasActiveChildren === true) {
           running.set(id, source);
         } else if (previous?.get(id) === source &&
           (status === 1 || /^(?:(?:CASCADE_(?:RUN_)?STATUS|RUN_STATE)_)?(?:IDLE|COMPLETED)$/i.test(status))) {
@@ -98,8 +113,7 @@
           // just the run enum; others also distinguish cancellation/error from clean idle.
           const reason = sum.latestExecutorTerminationReason;
           if (reason != null && reason !== '' && !/^(?:EXECUTOR_TERMINATION_REASON_)?NO_TOOL_CALL$/i.test(reason)) return;
-          if (sum.notFullyIdle || sum.fullyIdle === false) running.set(id, source);
-          else completed++;
+          completed++;
         }
       };
       if (fallback) for (const id of Object.keys(fallback)) {

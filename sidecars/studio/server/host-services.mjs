@@ -2,6 +2,7 @@ import lifecycle from '../../../src/lifecycle.js';
 
 const INDEX_TTL_MS = 3000;
 const DETAIL_TTL_MS = 30_000;
+const LIST_FAILURE_COOLDOWN_MS = 30_000;
 
 function snapshotHostEnv(env) {
   return {
@@ -67,6 +68,7 @@ function summaryCachePolicy(summary) {
 }
 
 const readIndex = createHostReadCache(64);
+const listFailuresByFetch = new WeakMap();
 const LS = 'exa.language_server_pb.LanguageServerService';
 const CONVERSATIONS = 'product.v1.ConversationService';
 
@@ -84,7 +86,7 @@ async function callHost(service, method, body, {
   } catch (err) {
     return { ok: false, reason: err?.message || 'invalid_body' };
   }
-  const load = async () => {
+  const request = async () => {
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     try {
@@ -114,6 +116,29 @@ async function callHost(service, method, body, {
 
   const summaries = service === LS && method === 'GetAllCascadeTrajectories';
   const list = service === CONVERSATIONS && method === 'ListConversations';
+  const load = list ? async () => {
+    let failures = listFailuresByFetch.get(fetchFn);
+    if (!failures) {
+      failures = new Map();
+      listFailuresByFetch.set(fetchFn, failures);
+    }
+    const key = JSON.stringify([addr, csrf]);
+    const failure = failures.get(key);
+    if (!fresh && failure && Date.now() < failure.retryAt) {
+      return { ok: false, reason: failure.reason };
+    }
+
+    const result = await request();
+    if (result.ok) {
+      // A concurrent failure can be newer than this successful request.
+      if (failures.get(key) === failure) failures.delete(key);
+    } else {
+      failures.delete(key);
+      failures.set(key, { reason: result.reason, retryAt: Date.now() + LIST_FAILURE_COOLDOWN_MS });
+      if (failures.size > 64) failures.delete(failures.keys().next().value);
+    }
+    return result;
+  } : request;
   if (fresh || (!summaries && !list)) return load();
   return readIndex({ env, fetchFn }, [service, method, payload], {
     ttlMs: INDEX_TTL_MS,

@@ -75,24 +75,34 @@ test('scripts-core parses args, CRUDs entries in scripts.json, and executes scri
   }
 });
 
-test('CDP activity reads the title and time separately, never parsing shortcuts out of a user title', async () => {
+async function readCdpActivity(rows, { title = '', pathname = '/', buttons = [] } = {}) {
   const { getLiveTasksCdpFallback } = await import('../sidecars/studio/server/cdp-bridge.mjs');
-  const row = (title) => ({
-    textContent: (title || '') + 'Ctrl+11分钟', // textContent inserts no delimiter between adjacent spans.
-    querySelector: (selector) => selector === 'span.truncate' && title ? { textContent: title }
-      : selector === 'time' ? { textContent: '1分钟' } : null,
-  });
-  const literalTitle = 'Document <kbd>Ctrl+1</kbd> in 11分钟';
   const document = {
-    querySelector: () => null,
-    querySelectorAll: () => [row('build'), row(literalTitle), row(null)],
+    title,
+    querySelectorAll: (selector) => selector === '[data-testid="conversation-row-sidebar"]' ? rows
+      : buttons.filter(({ selectorPart, disabled }) => selector.includes(selectorPart) && !disabled),
   };
-  const snap = await getLiveTasksCdpFallback({
+  return getLiveTasksCdpFallback({
     readActivePorts: () => [1],
     listPages: () => [{ webSocketDebuggerUrl: 'fixture' }],
     isAntigravityPageTarget: () => true,
-    CdpSession: { connect: () => ({ evaluate: (expr) => vm.runInNewContext(expr, { document }), close() {} }) },
+    CdpSession: { connect: () => ({ evaluate: (expr) => vm.runInNewContext(expr, { document, location: { pathname } }), close() {} }) },
   });
+}
+
+function sidebarRow(title, id, runningMarker) {
+  return {
+    textContent: (title || '') + 'Ctrl+11分钟', // Adjacent spans have no delimiter in textContent.
+    getAttribute: (name) => name === 'data-cascade-id' ? id : null,
+    querySelector: (selector) => selector === 'span.truncate' && title ? { textContent: title }
+      : selector === 'time' ? { textContent: '1分钟' }
+      : runningMarker && selector.split(', ').includes(runningMarker) ? {} : null,
+  };
+}
+
+test('CDP activity reads the title and time separately, never parsing shortcuts out of a user title', async () => {
+  const literalTitle = 'Document <kbd>Ctrl+1</kbd> in 11分钟';
+  const snap = await readCdpActivity([sidebarRow('build'), sidebarRow(literalTitle), sidebarRow(null)]);
   assert.equal(snap.available, true);
   assert.equal(snap.recent[0].title, 'build');
   assert.equal(snap.recent[0].timeLabel, '1分钟');
@@ -100,7 +110,44 @@ test('CDP activity reads the title and time separately, never parsing shortcuts 
   assert.equal(snap.recent[2].title, 'Conversation', 'unrecognized host markup must not leak row chrome');
 });
 
-test('activity renders a literal title and its time as separate, copyable text', () => {
+test('CDP activity keeps background spinners and deduplicates the visible composer by cascade ID or legacy title', async () => {
+  const rows = [
+    sidebarRow('Current task', 'current', '[data-testid="status-loading-spinner"]'),
+    ...Array.from({ length: 4 }, (_, i) => sidebarRow('Idle ' + i)),
+    sidebarRow('Background task', 'background', '[data-agent-state-dot]'),
+    sidebarRow('Legacy task', null, '.animate-spin'),
+  ];
+  const currentButton = { selectorPart: 'button[data-testid="input-cancel-button"]:not(:disabled)', offsetParent: {}, closest: () => null };
+  const props = { title: 'Current task - Antigravity', pathname: '/c/current', buttons: [currentButton] };
+  const runningIds = (snap) => Array.from(snap.running, (item) => item.id);
+  assert.deepEqual(runningIds(await readCdpActivity(rows, props)), ['current', 'background', 'dom_6']);
+
+  // The composer can report running before a mounted sidebar row updates.
+  rows[0] = sidebarRow('Current task', 'current');
+  const promoted = await readCdpActivity(rows, {
+    ...props,
+    buttons: [{ ...currentButton, offsetParent: null }, currentButton],
+  });
+  assert.deepEqual(runningIds(promoted), ['current', 'background', 'dom_6']);
+  assert.ok(!promoted.recent.some((item) => item.id === 'current'));
+
+  const invisible = await readCdpActivity(rows, {
+    ...props,
+    buttons: [{ ...currentButton, offsetParent: null }, { ...currentButton, disabled: true }],
+  });
+  assert.deepEqual(runningIds(invisible), ['background', 'dom_6']);
+
+  const legacyButton = { ...currentButton, selectorPart: 'button[data-testid="stop-button"]:not(:disabled)' };
+  assert.deepEqual(runningIds(await readCdpActivity(rows, {
+    title: 'Legacy task - Antigravity', buttons: [legacyButton],
+  })), ['background', 'dom_6']);
+  assert.deepEqual(runningIds(await readCdpActivity(rows, {
+    ...props, pathname: '/c/unmounted',
+  })), ['background', 'dom_6', 'unmounted']);
+  assert.deepEqual(runningIds(await readCdpActivity([], { buttons: [legacyButton] })), ['active_window']);
+});
+
+function renderActivity(data, language = 'zh-CN') {
   function element() {
     return {
       parts: [],
@@ -112,19 +159,37 @@ test('activity renders a literal title and its time as separate, copyable text',
   }
   const list = element();
   const ui = fs.readFileSync(new URL('../sidecars/studio/ui/scripts/live-tasks.js', import.meta.url), 'utf8');
-  const title = '<b>Ctrl+1</b> ' + 'very long title '.repeat(12).trim();
   const document = { createElement: element, getElementById: (id) => id === 'live-tasks-list' ? list : null };
   vm.runInNewContext(ui + '\nliveTasksState = data; renderLiveTasksCard();', {
-    document, createChatLoader() {}, currentConfig: { language: 'zh-CN' },
-    activeConversationId: '', isConversationUnbound: false, data: { available: true, recent: [{ title, timeLabel: '1分钟' }] },
+    document, createChatLoader() {}, currentConfig: { language },
+    activeConversationId: '', isConversationUnbound: false, data: { available: true, ...data },
   });
-  const top = list.parts[0].parts[0];
+  return list.parts;
+}
+
+test('activity renders a literal title and its time as separate, copyable text', () => {
+  const title = '<b>Ctrl+1</b> ' + 'very long title '.repeat(12).trim();
+  const [item] = renderActivity({ recent: [{ title, timeLabel: '1分钟' }] });
+  const top = item.parts[0];
   const label = top.parts[0].parts[1];
   assert.equal(label.className, 'cd-live-title');
   assert.equal(label.textContent, title);
   assert.equal(label.title, title, 'the full title stays accessible behind CSS ellipsis');
   assert.equal(top.parts.at(-1).parts[0].className, 'cd-live-elapsed');
   assert.equal(top.textContent, title + ' 1分钟');
+});
+
+test('activity displays Running for missing and generic steps, and keeps explicit first-token and cancelling tags', () => {
+  const running = [
+    { activity: null },
+    { activity: {} },
+    { activity: { kind: 'running' } },
+    { activity: { kind: 'waiting_ttft' } },
+    { activity: { kind: 'running' }, runState: 'RUN_STATE_CANCELLING' },
+  ];
+  const labels = (lang) => renderActivity({ running }, lang).map((item) => item.parts[1].parts[1].textContent);
+  assert.deepEqual(labels('zh-CN'), ['运行中', '运行中', '运行中', '等待首字', '停止中']);
+  assert.deepEqual(labels('en'), ['Running', 'Running', 'Running', 'Waiting for first token', 'Stopping']);
 });
 
 test('getLiveTasksApi queries ConversationService and tail GetCascadeTrajectorySteps for step activity details', async () => {
@@ -730,6 +795,162 @@ function sidecarPollFixture(t) {
   return { calls, count, data, opts, inspect, live, summary };
 }
 
+test('ListConversations times out once per host, permits fresh probes and retries after cooldown', async (t) => {
+  const { callConversationService } = await import('../sidecars/studio/server/host-services.mjs');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const env = { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9001', ANTIGRAVITY_CSRF_TOKEN: 'one' };
+  let calls = 0;
+  let signal;
+  let available = false;
+  const fetchFn = async (_url, init) => {
+    calls++;
+    if (available) return { ok: true, json: async () => ({ conversations: [] }) };
+    signal = init.signal;
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  };
+  const list = (body = {}, options) => callConversationService('ListConversations', body, { env, fetchFn, ...options });
+  const first = list();
+  const concurrent = list();
+  await Promise.resolve();
+  t.mock.timers.tick(4000);
+  assert.equal(signal.aborted, true);
+  for (const result of await Promise.all([first, concurrent])) assert.equal(result.reason, 'timeout');
+  assert.equal((await list({ parentConversationId: 'root' })).reason, 'timeout');
+  assert.equal(calls, 1);
+
+  available = true;
+  assert.equal((await list({}, { env: { ...env, ANTIGRAVITY_CSRF_TOKEN: 'two' } })).ok, true);
+  assert.equal((await list({}, { env: { ...env, ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9002' } })).ok, true);
+  t.mock.timers.tick(29_999);
+  assert.equal((await list()).ok, false);
+  t.mock.timers.tick(1);
+  assert.equal((await list()).ok, true);
+  assert.equal(calls, 4);
+
+  available = false;
+  const failing = list();
+  await Promise.resolve();
+  t.mock.timers.tick(4000);
+  assert.equal((await failing).reason, 'timeout');
+  available = true;
+  assert.equal((await list({}, { fresh: true })).ok, true);
+  assert.equal((await list()).ok, true, 'a successful fresh probe clears cooldown');
+  assert.equal(calls, 7);
+});
+
+test('live tasks use summaries during list failure and cooldown, including child workers and step details', async (t) => {
+  const { calls, data, live } = sidecarPollFixture(t);
+  const time = (seconds) => ({ seconds, nanos: 0 });
+  data.GetAllCascadeTrajectories = () => ({
+    trajectorySummaries: {
+      old: { status: 1, lastModifiedTime: time(1) },
+      active: { status: 1, summary: 'Viewed idle chat', lastModifiedTime: time(2) },
+      newest: { status: 1, lastModifiedTime: time(4) },
+      newer: { status: 1, lastModifiedTime: time(3) },
+      parent: {
+        status: 1, hasRunningSubagents: true, stepCount: 32, annotations: {
+          title: 'Background chat', sideQuestionCascadeIds: ['btw'], sideQuestionTitles: { draft: 'Closed question' },
+        },
+      },
+      worker: {
+        status: 2, stepCount: 3, trajectoryMetadata: {
+          parentConversationId: 'parent', subagentSpec: { typeName: 'worker' }, agentScript: { name: 'review' },
+        },
+      },
+      child: { status: 1, annotations: { title: 'Finished helper' }, trajectoryMetadata: { parentConversationId: 'parent' } },
+      orphan: { status: 2, trajectoryMetadata: { subagentSpec: { role: 'Helper' } } },
+      btw: { status: 2, trajectoryMetadata: { parentConversationId: 'parent' } },
+      draft: { status: 1, lastModifiedTime: time(99) },
+    },
+  });
+  const originalList = data.ListConversations;
+  data.ListConversations = () => { throw new Error('unavailable'); };
+  for (let poll = 0; poll < 2; poll++) {
+    const res = await live();
+    assert.equal(res.available, true);
+    assert.equal(res.source, 'language_server');
+    assert.deepEqual(res.running.map((item) => [item.id, item.isSideQuestion]), [['parent', false], ['btw', true]]);
+    assert.deepEqual(res.recent.map((item) => item.id), ['active', 'newest', 'newer']);
+    assert.equal(res.totalCount, 5);
+    const [parent] = res.running;
+    assert.equal(parent.title, 'Background chat');
+    assert.equal(parent.activity.kind, 'reading_file');
+    assert.equal(parent.activeSubagentCount, 1);
+    assert.equal(parent.subagentCount, 2);
+    assert.deepEqual(parent.subagents.map((child) => [child.id, child.title, child.kind, child.state]), [
+      ['worker', '@review', 'swarm', 'running'],
+      ['child', 'Finished helper', 'subagent', 'done'],
+    ]);
+  }
+  assert.deepEqual(calls.filter((c) => c.method === 'ListConversations').map((c) => c.body), [
+    { pageSize: 30, includeArchived: false },
+  ]);
+  assert.deepEqual(calls.find((c) => c.method === 'GetCascadeTrajectorySteps').body, { cascadeId: 'parent', stepOffset: 16 });
+  data.ListConversations = originalList;
+  t.mock.timers.tick(30_001);
+  assert.equal((await live()).source, 'conversation_service');
+});
+
+test('live tasks merge all running roots beyond the first page and use summaries for failed or empty child lists', async (t) => {
+  const { data, live } = sidecarPollFixture(t);
+  const root = (id, runState = 'RUN_STATE_IDLE') => ({ id, state: { runState } });
+  data.ListConversations = ({ parentConversationId }) => {
+    if (parentConversationId === 'active') return { conversations: [] };
+    if (parentConversationId === 'running-elsewhere') throw new Error('child list failed');
+    if (parentConversationId) return { conversations: [] };
+    return { conversations: [root('active'), root('cancelling', 'RUN_STATE_CANCELLING'), root('worker'), root('flagged-btw'),
+      ...Array.from({ length: 26 }, (_, i) => root('idle-' + i))] };
+  };
+  data.GetAllCascadeTrajectories = () => ({
+    trajectorySummaries: {
+      active: { status: 1, hasActiveChildren: true, annotations: { sideQuestionTitles: { 'flagged-btw': 'Closed question' } } },
+      cancelling: { status: 2 },
+      'running-elsewhere': { status: 'CASCADE_RUN_STATUS_RUNNING' },
+      'not-fully-idle': { status: 1, notFullyIdle: true },
+      worker: { status: 2, trajectoryMetadata: { parentConversationId: 'active' } },
+      helper: { status: 'CASCADE_RUN_STATUS_CANCELLING', trajectoryMetadata: { parentConversationId: 'running-elsewhere' } },
+      'flagged-btw': { status: 1, trajectoryMetadata: { parentConversationId: 'active' } },
+    },
+  });
+  const res = await live();
+  assert.equal(res.source, 'conversation_service');
+  assert.deepEqual(res.running.map((item) => [item.id, item.runState, item.activeSubagentCount]), [
+    ['active', 'RUN_STATE_RUNNING', 1],
+    ['cancelling', 'RUN_STATE_CANCELLING', 0],
+    ['running-elsewhere', 'RUN_STATE_RUNNING', 1],
+    ['not-fully-idle', 'RUN_STATE_RUNNING', 0],
+  ]);
+  assert.deepEqual(res.recent.map((item) => item.id), ['idle-0', 'idle-1', 'idle-2']);
+  assert.deepEqual(res.running[0].subagents.map((item) => item.id), ['worker']);
+  assert.equal(res.running[2].subagents[0].state, 'cancelling');
+});
+
+test('live tasks use CDP only when both RPC indexes are unavailable', async (t) => {
+  const cdp = require('../src/cdp.js');
+  const readPorts = t.mock.method(cdp, 'readActivePorts', () => []);
+  let summaryAvailable = true;
+  const options = {
+    env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9001', ANTIGRAVITY_CSRF_TOKEN: 'one' },
+    unbound: true, conversationId: 'stale-id',
+    fetchFn: async (url) => url.endsWith('/GetAllCascadeTrajectories') && summaryAvailable
+      ? { ok: true, json: async () => ({ trajectorySummaries: {} }) }
+      : { ok: false, status: 503 },
+  };
+  const empty = await studioMain.getLiveTasksApi(options);
+  assert.equal(empty.available, true);
+  assert.equal(empty.source, 'language_server');
+  assert.equal(empty.sideQuestionConvoId, '');
+  assert.deepEqual(empty.sideQuestions, []);
+  assert.equal(readPorts.mock.callCount(), 0);
+  summaryAvailable = false;
+  const unavailable = await studioMain.getLiveTasksApi(options);
+  assert.equal(unavailable.available, false);
+  assert.equal(unavailable.source, 'none');
+  assert.equal(readPorts.mock.callCount(), 1);
+});
+
 test('sidecar polling shares index reads across endpoints, and reuses only unchanged derived details', async (t) => {
   const { count, opts, inspect, live, summary } = sidecarPollFixture(t);
   const poll = () => Promise.all([live(), inspect()]);
@@ -1052,4 +1273,70 @@ test('an old header checkpoint cannot discard a current billed call across a lon
   data.GetCascadeTrajectorySteps = () => ({ steps: Array.from({ length: 64 }, () => ({})) });
   const context = (await inspect()).context;
   assert.deepEqual([context.available, context.usedTokens, context.maxTokens], [true, 500, 10000]);
+});
+
+test('getLiveTasksApi promotes an idle HTTP summary parent when a child swarm worker summary is running', async () => {
+  const env = { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:44119', ANTIGRAVITY_CSRF_TOKEN: 'child-running-tok' };
+  const fetchFn = async (url) => {
+    const u = String(url);
+    if (u.includes('ListConversations')) {
+      return { ok: false, status: 504, json: async () => ({}) };
+    }
+    if (u.includes('GetAllCascadeTrajectories')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          trajectorySummaries: {
+            parent_idle: {
+              annotations: { title: 'Parent Chat' },
+              status: 'CASCADE_RUN_STATUS_IDLE',
+              stepCount: 40,
+              lastModifiedTime: '2026-12-07T07:56:00Z',
+              trajectoryMetadata: { rootConversationId: 'parent_idle' },
+            },
+            child_worker: {
+              status: 'CASCADE_RUN_STATUS_RUNNING',
+              stepCount: 12,
+              createdTime: '2026-12-07T07:55:00Z',
+              lastModifiedTime: '2026-12-07T07:56:10Z',
+              trajectoryMetadata: {
+                parentConversationId: 'parent_idle',
+                subagentSpec: { typeName: 'worker', role: 'Swarm Worker (menus-and-edit)' },
+                agentScript: { name: 'menus-and-edit' },
+              },
+            },
+          },
+        }),
+      };
+    }
+    if (u.includes('GetCascadeTrajectorySteps')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          steps: [
+            { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE' },
+            { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: { response: 'Delegated to worker.' } },
+          ],
+        }),
+      };
+    }
+    throw new Error('Unexpected URL: ' + u);
+  };
+
+  const res = await studioMain.getLiveTasksApi({
+    env,
+    fetchFn,
+    allowCdpFallback: false,
+    conversationId: 'other_chat',
+  });
+  assert.equal(res.source, 'language_server');
+  assert.equal(res.running.length, 1);
+  assert.equal(res.running[0].id, 'parent_idle');
+  assert.equal(res.running[0].runState, 'RUN_STATE_RUNNING');
+  assert.equal(res.running[0].subagentCount, 1);
+  assert.equal(res.running[0].activeSubagentCount, 1);
+  assert.equal(res.running[0].activity?.kind, 'subagent');
+  assert.equal(res.running[0].activity?.detail, '@menus-and-edit');
 });
