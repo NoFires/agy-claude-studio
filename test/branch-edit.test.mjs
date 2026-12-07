@@ -310,3 +310,207 @@ test('a supported native textarea receives its original multiline value and one 
   assert.equal(area.value, text);
   assert.deepEqual(f.events, ['input']);
 });
+
+// ── Live Antigravity host contracts ─────────────────────────────────────────
+const textItem = value => ({ $typeName: 'exa.codeium_common_pb.TextOrScopeItem', chunk: { case: 'text', value } });
+function deepChain(top, depth, committed = true) {
+  const root = { tag: 3, stateNode: {} };
+  root.stateNode.current = committed ? root : null;
+  let head = root;
+  for (let i = 0; i < depth; i++) head = { memoizedProps: {}, return: head };
+  top.return = head;
+  return root;
+}
+// Real shape: row host -> ... i=2 { cascadeId, step: CortexStepUserInput } -> ... i=5
+// { userStep, userStepIndex } -> conversation view host -> ~276 Fibers -> HostRoot.
+// No revertToIndex in the ancestry; the native revert-button's parent owns revertState.
+function liveFixture(t, { depth = 276, stepIndex = 4 } = {}) {
+  const f = fixture(t);
+  const userInput = {
+    $typeName: 'exa.cortex_pb.CortexStepUserInput', userResponse: text, query: '',
+    items: [textItem(text)], media: [], images: [], artifactComments: [], fileDiffComments: [], fileComments: [],
+  };
+  const viewHost = { stateNode: f.view, memoizedProps: {} };
+  const root = deepChain(viewHost, depth);
+  const userStepProps = { userStep: { step: { case: 'userInput', value: userInput } }, userStepIndex: stepIndex };
+  const i5 = { memoizedProps: userStepProps, return: viewHost };
+  const i4 = { memoizedProps: { className: 'flex' }, return: i5 };
+  const i3 = { memoizedProps: {}, return: i4 };
+  const stepProps = { cascadeId: cid, step: userInput };
+  const i2 = { memoizedProps: stepProps, return: i3 };
+  const i1 = { memoizedProps: {}, return: i2 };
+  const rowFiber = { stateNode: f.row, memoizedProps: { 'data-testid': 'user-input-step' }, return: i1 };
+  f.row.__reactFiber$test = rowFiber;
+  const revertCalls = [];
+  const revertPreviewState = {
+    conversationOnly: true,
+    revert() {
+      revertCalls.push(arguments.length);
+      if (revertPreviewState.removeRow) f.row.remove();
+      if (revertPreviewState.restore) { // POb restores c.items into Lexical synchronously.
+        f.ed.textContent = text;
+        f.children[0].children.push({ type: 'text', text });
+      }
+    },
+    restore: true,
+    removeRow: true,
+  };
+  const previewCalls = [];
+  const revertState = { showRevert: true, canRevert: true, openRevertPreview() { previewCalls.push(arguments.length); }, revertPreviewState };
+  const revBtn = f.make('button', 'revert-button', f.row);
+  const qhd = { memoizedProps: { revertState }, return: rowFiber };
+  revBtn.__reactFiber$test = { stateNode: revBtn, memoizedProps: {}, return: qhd };
+  return { ...f, userInput, stepProps, userStepProps, revertState, revertPreviewState, revertCalls, previewCalls, revBtn, root, viewHost, rowFiber };
+}
+
+test('live Redux entry with a string summary title still reads status from the entry itself', t => {
+  const f = fixture(t);
+  f.state.trajectorySummaries.summaries[cid] = { summary: 'Fix the parser', status: 1, hasActivity: false };
+  assert.ok(f.sync());
+  f.state.trajectorySummaries.summaries[cid] = { summary: 'Fix the parser', status: 1, hasActivity: true };
+  assert.equal(f.sync(), null);
+  f.state.trajectorySummaries.summaries[cid] = { summary: 'Fix the parser', status: 2 };
+  assert.equal(f.sync(), null);
+  f.state.trajectorySummaries.summaries[cid] = { summary: { status: 1 }, status: 2 };
+  assert.ok(f.sync(), 'legacy nested summary object still wins');
+});
+
+test('live CortexStepUserInput row under a 276-deep root reverts through revertState.revertPreviewState.revert()', async t => {
+  const f = liveFixture(t);
+  const target = forkCore.inspectBranchEditTarget(f.row, f.view, cid);
+  assert.deepEqual([target?.stepIndex, target?.text, target?.handlerMode], [4, text, 'revertState']);
+  assert.equal(target.handler, f.revertPreviewState.revert);
+  f.click();
+  await tick();
+  assert.deepEqual(f.revertCalls, [0], 'invoked with zero arguments');
+  assert.deepEqual(f.events, [], 'host-restored Lexical text is not pasted twice');
+  assert.equal(f.ed.textContent, text);
+  assert.equal(f.doc.querySelector('.ag-cs-branch-edit-notice'), null);
+  assert.equal(f.calls.length, 0, 'legacy revertToIndex owner is outside the live ancestry');
+
+  const fill = liveFixture(t);
+  fill.revertPreviewState.restore = false;
+  fill.click();
+  await tick();
+  assert.deepEqual(fill.revertCalls, [0]);
+  assert.deepEqual(fill.events, ['paste'], 'falls back to one targeted plain-text paste');
+  assert.equal(fill.ed.textContent, text);
+});
+
+test('live legacy revertToIndex keeps priority and receives the userStepIndex', async t => {
+  const f = liveFixture(t);
+  f.stepProps.revertToIndex = function (index) { f.calls.push(index); };
+  assert.equal(forkCore.inspectBranchEditTarget(f.row, f.view, cid)?.handlerMode, 'index');
+  f.click();
+  await tick();
+  assert.deepEqual(f.calls, [4]);
+  assert.deepEqual(f.revertCalls, []);
+});
+
+test('live rows with rich items, attachments, comments or an unavailable revert stay unedited', t => {
+  for (const change of [
+    f => { f.userInput.items.push({ chunk: { case: 'item', value: { uri: 'file:///x' } } }); },
+    f => { f.userInput.items = [{ chunk: { case: 'text', value: 1 } }]; },
+    f => { f.userInput.items = 'text'; },
+    f => { f.userInput.media = [{ mimeType: 'image/png' }]; },
+    f => { f.userInput.images = [{}]; },
+    f => { f.userInput.artifactComments = [{}]; },
+    f => { f.userInput.fileDiffComments = [{}]; },
+    f => { f.userInput.fileComments = [{}]; },
+    f => { f.userInput.attachments = [{}]; },
+    f => { f.userInput.userResponse = 'different'; },
+    f => { delete f.userStepProps.userStepIndex; },
+    f => { f.userStepProps.userStepIndex = -1; },
+    f => { f.userStepProps.userStepIndex = 1.5; },
+    f => { f.row.setAttribute('data-step-index', '9'); },
+    f => { f.userStepProps.userStep = null; f.stepProps.step = { $typeName: 'exa.cortex_pb.CortexStepPlannerResponse' }; },
+    f => { f.stepProps.cascadeId = 'other'; },
+    f => { f.revertState.canRevert = false; },
+    f => { f.revertState.showRevert = false; },
+    f => { f.revertPreviewState.revert = function (i) { return i; }; f.revertState.openRevertPreview = null; },
+    f => { delete f.revertState.revertPreviewState; f.revertState.openRevertPreview = null; },
+    f => { f.revertPreviewState.conversationOnly = false; f.revertState.openRevertPreview = null; },
+    f => { f.revBtn.disabled = true; },
+    f => { f.revBtn.setAttribute('aria-disabled', 'true'); },
+    f => { f.revBtn.remove(); },
+    f => { f.revBtn.__reactFiber$test.return = f.rowFiber; }, // no revertState within reach
+    f => { f.root.stateNode.current = null; },
+    f => { deepChain(f.viewHost, 1100); }, // HostRoot beyond the walk cap
+  ]) {
+    const f = liveFixture(t);
+    change(f);
+    assert.equal(f.sync(), null, change.toString());
+    assert.deepEqual(f.revertCalls, []);
+  }
+});
+
+test('live revert button reads only its committed Fiber; an ambiguous alternate declines', t => {
+  const f = liveFixture(t);
+  const current = f.revBtn.__reactFiber$test;
+  const staleRoot = { tag: 3, stateNode: { current: null } };
+  f.revBtn.__reactFiber$test = {
+    stateNode: f.revBtn, memoizedProps: {},
+    return: { memoizedProps: { revertState: { ...f.revertState, revertPreviewState: { conversationOnly: true, revert() {} } } }, return: staleRoot },
+    alternate: current,
+  };
+  assert.equal(forkCore.inspectBranchEditTarget(f.row, f.view, cid)?.handler, f.revertPreviewState.revert);
+  staleRoot.stateNode.current = staleRoot; // both branches look committed
+  assert.equal(forkCore.inspectBranchEditTarget(f.row, f.view, cid), null);
+});
+
+test('bailed-out Fiber tree sharing one committed HostRoot resolves via parent.child linkage', t => {
+  const f = liveFixture(t);
+  const currentRow = f.rowFiber;
+  for (let p = currentRow; p && p !== f.viewHost; p = p.return) {
+    if (p.return) p.return.child = p;
+  }
+  const staleRow = {
+    stateNode: f.row, memoizedProps: { 'data-testid': 'user-input-step' },
+    return: { memoizedProps: {}, return: f.viewHost }, // detached from f.viewHost.child
+    alternate: currentRow,
+  };
+  currentRow.alternate = staleRow;
+  f.row.__reactFiber$test = staleRow;
+  const currentBtn = f.revBtn.__reactFiber$test;
+  currentBtn.return.child = currentBtn;
+  currentRow.child = currentBtn.return;
+  const staleBtn = {
+    stateNode: f.revBtn, memoizedProps: {},
+    return: { memoizedProps: {}, return: currentRow }, // detached from currentRow.child
+    alternate: currentBtn,
+  };
+  currentBtn.alternate = staleBtn;
+  f.revBtn.__reactFiber$test = staleBtn;
+  const target = forkCore.inspectBranchEditTarget(f.row, f.view, cid);
+  assert.equal(target?.handler, f.revertPreviewState.revert);
+  assert.equal(target?.handlerMode, 'revertState');
+});
+
+test('conversationOnly !== true opens host openRevertPreview directly without window.confirm, paste, or backup', async t => {
+  const f = liveFixture(t);
+  f.revertPreviewState.conversationOnly = false;
+  const target = forkCore.inspectBranchEditTarget(f.row, f.view, cid);
+  assert.equal(target?.handlerMode, 'openPreview');
+  assert.equal(target?.handler, f.revertState.openRevertPreview);
+  f.click();
+  await tick();
+  assert.deepEqual(f.previewCalls, [0]);
+  assert.deepEqual(f.revertCalls, []);
+  assert.deepEqual(f.confirmations, []);
+  assert.deepEqual(f.events, []);
+  assert.equal(f.view.querySelector('.ag-cs-branch-recovery'), null);
+  assert.equal(f.doc.querySelector('.ag-cs-branch-edit-notice'), null);
+});
+
+test('host veto on revertState.revert() shows notice without pasting stale draft or creating backup', async t => {
+  const f = liveFixture(t);
+  f.revertPreviewState.restore = false;
+  f.revertPreviewState.removeRow = false; // host vetoed: row stays connected, composer stays empty
+  f.click();
+  await tick();
+  assert.deepEqual(f.revertCalls, [0]);
+  assert.deepEqual(f.events, []);
+  assert.equal(f.ed.textContent, '');
+  assert.equal(f.view.querySelector('.ag-cs-branch-recovery'), null);
+  assert.ok(f.doc.querySelector('.ag-cs-branch-edit-notice'));
+});

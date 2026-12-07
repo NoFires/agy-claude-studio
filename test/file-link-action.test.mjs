@@ -66,7 +66,7 @@ function eventFor(target, trusted = true) {
 function contextEvent({ href = '', fiberHref = '', inConversation = true } = {}) {
   const view = element('div', inConversation ? { 'data-testid': 'conversation-view' } : {});
   const target = view.appendChild(href ? element('a', { href }) : element('span', { 'data-quotable-inline': 'true' }));
-  target.__reactFiber$test = { memoizedProps: { href: fiberHref } };
+  target.__reactFiber$test = { stateNode: target, memoizedProps: { href: fiberHref } };
   return eventFor(target);
 }
 
@@ -314,11 +314,11 @@ test('untrusted gestures, editable controls, malformed local URIs and unmarked f
   native(eventFor(target, false));
   native(eventFor(fixtureEl(target, 'textarea', {})));
   const prose = fixtureEl(target.parentElement, 'span', {});
-  prose.__reactFiber$test = { memoizedProps: { href: 'file:///home/test.md' } };
+  prose.__reactFiber$test = { stateNode: prose, memoizedProps: { href: 'file:///home/test.md' } };
   native(eventFor(prose));
   const wrapper = fixtureEl(target.parentElement, 'span', {});
   const mention = fixtureEl(wrapper, 'bdi', { 'data-quotable-inline': 'true' });
-  wrapper.__reactFiber$test = { memoizedProps: { node: { properties: { href: 'file:///tmp/t.md' } } } };
+  wrapper.__reactFiber$test = { stateNode: wrapper, memoizedProps: { node: { properties: { href: 'file:///tmp/t.md' } } } };
   assert.ok(openMenu(f, mention));
 });
 
@@ -430,7 +430,7 @@ function pluginFixture(f) {
   fixtureEl(main, 'nav', { 'data-testid': 'plugins-tabs' });
   const card = fixtureEl(main, 'div', { 'data-testid': 'installed-plugin-card' });
   const plugin = { installed: true, installPath: '/home/x/.gemini/config/plugins/plug' };
-  card.__reactFiber$test = { memoizedProps: { plugin } };
+  card.__reactFiber$test = { stateNode: card, memoizedProps: { plugin } };
   const control = fixtureEl(card, 'button', { 'data-testid': 'plugin-enabled', role: 'switch', 'aria-checked': 'true' });
   let clicks = 0;
   control.click = () => { clicks++; control.setAttribute('aria-checked', control.getAttribute('aria-checked') === 'true' ? 'false' : 'true'); };
@@ -505,7 +505,9 @@ test('quote appends through the owning Lexical end selection; preserves drafts i
 test('image menu scopes both message roles; no reads on context or quote; blob/data quotes never leak raw payloads', () => {
   const f = makeMenuContext(); const { img, message, view } = imageFixture(f);
   const native = target => { const ev = eventFor(target); f.api.onDocContextMenu(ev); assert.equal(ev.prevented, undefined); };
-  native(img); f.context.cfg.imageContextMenu = true;
+  f.context.cfg.imageContextMenu = false;
+  native(img);
+  f.context.cfg.imageContextMenu = true;
   const own = composerFixture(view);
   assert.deepEqual(openMenu(f, img).querySelectorAll('button').map(labelOf), ['Quote to Input', 'Copy PNG', 'Save As']);
   pick(f.context.runtime.openFileMenu, 'Quote to Input');
@@ -556,4 +558,543 @@ test('explicit image actions copy/save a displayed PNG without network access; r
   assert.deepEqual(revoked, ['blob:fixture']);
   assert.equal(downloads.length, 1);
   assert.equal(f.body.querySelector('[role="status"]'), null);
+});
+
+// ── Live Antigravity host shapes (HostRoot ~276-350 deep, real DOM/Fiber props) ──
+const withClass = (el, ...names) => { el.classList = { contains: name => names.includes(name) }; return el; };
+function deepRoot(depth, committed = true) {
+  const root = { tag: 3, stateNode: {} };
+  root.stateNode.current = committed ? root : null;
+  let top = root;
+  for (let i = 0; i < depth; i++) top = { memoizedProps: {}, return: top };
+  return { root, top };
+}
+// Commit `fiber` (whose topmost ancestor is `top`) under a deep live root and give
+// the host node a stale alternate under an uncommitted root.
+function commitDeep(el, fiber, topFiber, depth = 320) {
+  topFiber.return = deepRoot(depth).top;
+  fiber.alternate = { stateNode: el, type: fiber.type, memoizedProps: {}, return: deepRoot(depth, false).top };
+  return fiber;
+}
+
+test('live chat mention <bdi><button data-uri> resolves from the DOM attribute, deep Fiber props and file icons', async () => {
+  const f = makeMenuContext(), calls = [];
+  f.context.window.__binding = p => calls.push(JSON.parse(p));
+  const view = fixtureEl(f.body, 'div', { 'data-testid': 'conversation-view' });
+  const para = fixtureEl(view, 'p', {});
+  const uri = 'file:///d%3A/AGENT/workspace/AGENT%20UI/src/runtime/chat-actions.js#L112-L150';
+  const bdi = withClass(fixtureEl(para, 'bdi', { 'data-quotable-inline': 'true' }), 'context-scope-mention');
+  const btn = fixtureEl(bdi, 'button', { 'data-uri': uri, title: 'd:\\AGENT', 'data-quotable-inline': 'true' });
+  const icon = fixtureEl(btn, 'img', { src: '/symbols-icons/javascript.svg' });
+  icon.src = 'https://localhost/symbols-icons/javascript.svg';
+  const label = fixtureEl(btn, 'span', {});
+  const menu = openMenu(f, label);
+  assert.deepEqual(menu.querySelectorAll('button').map(labelOf), ['Open file', 'Show in folder', 'Copy Full Path', 'Open With', 'Copy File Object', 'Quote to Input']);
+  pick(menu, 'Open file');
+  assert.deepEqual([calls[0].source, calls[0].mode, calls[0].uri], ['chat', 'open', uri]);
+  pick(openMenu(f, bdi), 'Copy Full Path');
+  await new Promise(setImmediate);
+  assert.equal(f.copied.at(-1), 'd:\\AGENT\\workspace\\AGENT UI\\src\\runtime\\chat-actions.js');
+  f.context.cfg.imageContextMenu = true;
+  assert.equal(openMenu(f, icon).querySelectorAll('button').map(labelOf)[0], 'Open file', 'mention icon opens the file menu, not an image menu');
+
+  // Fiber-only fallback: the button lost its attribute; cQb sits at button i=5 above the <bdi> host (i=4).
+  delete btn.attrs['data-uri'];
+  const cQb = { memoizedProps: { href: 'file:///home/me/notes.md' } };
+  cQb.return = { memoizedProps: { node: { properties: { href: 'file:///home/me/notes.md' } } } };
+  const bdiFiber = { type: 'bdi', stateNode: bdi, memoizedProps: {}, return: cQb };
+  let top = bdiFiber;
+  for (let i = 0; i < 3; i++) top = { memoizedProps: {}, return: top };
+  const btnFiber = { type: 'button', stateNode: btn, memoizedProps: { 'data-uri': 'nope' }, return: top };
+  btn.__reactFiber$test = commitDeep(btn, btnFiber, cQb.return);
+  pick(openMenu(f, label), 'Copy Full Path');
+  await new Promise(setImmediate);
+  assert.equal(f.copied.at(-1), '/home/me/notes.md');
+  // Through the <bdi> wrapper alone (cQb at i=1).
+  btn.__reactFiber$test = { type: 'button', stateNode: btn, memoizedProps: {}, return: { type: 'p', stateNode: para, memoizedProps: {} } };
+  bdi.__reactFiber$test = bdiFiber;
+  pick(openMenu(f, label), 'Copy Full Path');
+  await new Promise(setImmediate);
+  assert.equal(f.copied.at(-1), '/home/me/notes.md');
+  // A shallower-than-live tree whose root is not committed still declines.
+  bdi.__reactFiber$test = commitDeep(bdi, { type: 'bdi', stateNode: bdi, memoizedProps: {}, return: cQb }, cQb.return);
+  bdi.__reactFiber$test.return.return.return = deepRoot(300, false).top;
+  const ev = eventFor(label); f.api.onDocContextMenu(ev); assert.equal(ev.prevented, undefined);
+});
+
+test('live uploaded-media thumbnails are quotable images; video previews, icons and action buttons stay native', () => {
+  const f = makeMenuContext(); f.context.cfg.imageContextMenu = true;
+  const native = target => { const ev = eventFor(target); f.api.onDocContextMenu(ev); assert.equal(ev.prevented, undefined, target.tag); };
+  const view = fixtureEl(f.body, 'div', { 'data-testid': 'conversation-view' });
+  const step = fixtureEl(view, 'div', { 'data-testid': 'user-input-step' });
+  const scroll = fixtureEl(fixtureEl(step, 'div', {}), 'div', { 'data-testid': 'user-message-media-scroll' });
+  const thumbBtn = fixtureEl(fixtureEl(scroll, 'div', {}), 'button', { type: 'button' });
+  const img = fixtureEl(thumbBtn, 'img', { alt: 'User uploaded media 1' });
+  Object.assign(img, { src: 'data:image/png;base64,QUJD', alt: 'User uploaded media 1', naturalWidth: 64, naturalHeight: 64, complete: true });
+  const own = composerFixture(view);
+  assert.deepEqual(openMenu(f, img).querySelectorAll('button').map(labelOf), ['Quote to Input', 'Copy PNG', 'Save As']);
+  pick(f.context.runtime.openFileMenu, 'Quote to Input');
+  assert.equal(own.model.draft, 'draft [Image 1: User uploaded media 1]');
+  assert.doesNotMatch(own.model.draft, /QUJD|base64/);
+  pick(openMenu(f, thumbBtn), 'Quote to Input'); // padding around the img hits the preview button
+  assert.ok(own.model.draft.endsWith('[Image 1: User uploaded media 1] [Image 1: User uploaded media 1]'));
+
+  const videoBtn = fixtureEl(fixtureEl(scroll, 'div', {}), 'button', { type: 'button' });
+  const video = fixtureEl(videoBtn, 'img', { 'data-testid': 'user-message-video-preview' });
+  video.src = 'data:image/png;base64,AAAA';
+  native(video); native(videoBtn);
+  const second = fixtureEl(thumbBtn, 'img', {}); second.src = 'data:image/png;base64,AAAA';
+  native(thumbBtn); second.remove();
+  const response = fixtureEl(view, 'div', { 'data-testid': 'agent-response' });
+  const action = fixtureEl(response, 'button', {});
+  const actionImg = fixtureEl(action, 'img', {}); actionImg.src = 'https://images.test/a.png';
+  native(actionImg); native(action);
+  const symbol = fixtureEl(response, 'img', { src: '/symbols-icons/file.svg' }); symbol.src = 'https://localhost/symbols-icons/file.svg';
+  native(symbol);
+  const mention = withClass(fixtureEl(response, 'bdi', {}), 'context-scope-mention');
+  const mentionImg = fixtureEl(mention, 'img', {}); mentionImg.src = 'https://images.test/b.png';
+  native(mentionImg);
+});
+
+function livePluginFixture(f, overrides = {}) {
+  const installed = fixtureEl(f.body, 'div', { 'data-testid': 'customizations-installed' });
+  const section = fixtureEl(installed, 'div', { 'data-testid': 'customizations-installed-plugins' });
+  const card = fixtureEl(section, 'div', { class: 'agy-card', 'data-testid': 'customization-card', 'data-card-name': 'Plug' });
+  const toggles = [];
+  const plugin = { path: '/home/x/.gemini/config/plugins/plug', name: 'plug', displayName: 'Plug', disabled: false, forceDisabled: false, ...overrides.plugin };
+  const actionProps = { name: 'Plug', pluginDisabled: false, onToggle: next => toggles.push(next), disabled: false, ...overrides.action };
+  const o3 = { key: plugin.path, memoizedProps: { name: 'Plug', params: { pluginId: 'plug' }, action: { props: actionProps } } };
+  const grid = { type: 'div', stateNode: section, memoizedProps: {} };
+  const gjd = { memoizedProps: { plugins: [plugin, { path: '/home/x/other', name: 'other', displayName: 'Other' }] } };
+  o3.return = grid; grid.return = gjd;
+  card.__reactFiber$test = commitDeep(card, { type: 'div', stateNode: card, memoizedProps: { className: 'agy-card' }, return: o3 }, gjd);
+  return { installed, section, card, plugin, actionProps, toggles, gjd, o3 };
+}
+
+test('live customization-card plugins resolve GJd/O3/W3 committed props and toggle through onToggle(nextEnabled)', async () => {
+  const f = makeMenuContext(), calls = [];
+  f.context.cfg = { ...f.context.cfg, fileLinkContextMenu: false, pluginCardContextMenu: true };
+  f.context.window.__binding = p => calls.push(JSON.parse(p));
+  const { card, plugin, actionProps, toggles, gjd, o3, section } = livePluginFixture(f);
+  const native = (target = card) => { const ev = eventFor(target); f.api.onDocContextMenu(ev); assert.equal(ev.prevented, undefined); };
+  const child = fixtureEl(card, 'span', {});
+  const menu = openMenu(f, child);
+  assert.deepEqual(menu.querySelectorAll('button').map(labelOf), ['Open Plugin Folder', 'Copy Full Path', 'Disable']);
+  pick(menu, 'Open Plugin Folder');
+  assert.deepEqual([calls[0].source, calls[0].mode, calls[0].uri], ['plugin', 'open-plugin', 'file://' + plugin.path]);
+  pick(openMenu(f, card), 'Copy Full Path');
+  await new Promise(setImmediate);
+  assert.deepEqual(f.copied, [plugin.path]);
+  pick(openMenu(f, card), 'Disable');
+  assert.deepEqual(toggles, [false]);
+  const stale = openMenu(f, card);
+  actionProps.pluginDisabled = true;
+  pick(stale, 'Disable');
+  assert.deepEqual(toggles, [false], 'stale state never toggles');
+  pick(openMenu(f, card), 'Enable');
+  assert.deepEqual(toggles, [false, true]);
+  pick(openMenu(f, card), 'Enable', false);
+  assert.deepEqual(toggles, [false, true], 'untrusted click ignored');
+
+  actionProps.disabled = true;
+  assert.deepEqual(openMenu(f, card).querySelectorAll('button').map(labelOf), ['Open Plugin Folder', 'Copy Full Path']);
+  actionProps.disabled = false; plugin.forceDisabled = true;
+  assert.deepEqual(openMenu(f, card).querySelectorAll('button').map(labelOf), ['Open Plugin Folder', 'Copy Full Path']);
+  plugin.forceDisabled = false; actionProps.onToggle = undefined;
+  assert.deepEqual(openMenu(f, card).querySelectorAll('button').map(labelOf), ['Open Plugin Folder', 'Copy Full Path']);
+  f.api.closeFileLinkMenu();
+
+  // Key fallback by display name, then ambiguity / mismatch / foreign scope fall through.
+  o3.key = null;
+  assert.ok(openMenu(f, card));
+  gjd.memoizedProps.plugins.push({ path: '/home/x/dup', name: 'Plug' }); native();
+  gjd.memoizedProps.plugins.pop(); o3.key = plugin.path;
+  gjd.memoizedProps.plugins.push({ path: plugin.path, name: 'dup' }); native(); gjd.memoizedProps.plugins.pop();
+  card.setAttribute('data-card-name', 'Other'); native(); card.setAttribute('data-card-name', 'Plug');
+  plugin.path = 'relative/plug'; native(); plugin.path = '/home/x/.gemini/config/plugins/plug'; o3.key = plugin.path;
+  let getterRuns = 0;
+  Object.defineProperty(gjd.memoizedProps, 'plugins', { get() { getterRuns++; return [plugin]; }, configurable: true });
+  native(); assert.equal(getterRuns, 0);
+  Object.defineProperty(gjd.memoizedProps, 'plugins', { value: [plugin], configurable: true, writable: true });
+  assert.ok(openMenu(f, card));
+  section.setAttribute('data-testid', 'customizations-installed-skills');
+  card.parentElement.parentElement.setAttribute('data-testid', 'customizations-marketplace'); native();
+  assert.equal(calls.length, 1);
+});
+
+test('live workspace tree Vbd entry {uri, fileType} resolves files and folders under a >300-deep committed root', async () => {
+  const f = makeMenuContext(), calls = [];
+  f.context.cfg = { ...f.context.cfg, fileLinkContextMenu: false, fileTreeContextMenu: true };
+  f.context.window.__binding = p => calls.push(JSON.parse(p));
+  const pane = fixtureEl(f.body, 'aside', { 'data-aux-pane-open': 'true' });
+  const row = fixtureEl(fixtureEl(pane, 'div', { role: 'tree' }), 'div', { role: 'treeitem' });
+  const entry = { uri: 'file:///d%3A/AGENT/src/runtime', fileType: 2 };
+  const vbdInner = { memoizedProps: { entry, depth: 1 } };
+  const vbdMemo = { memoizedProps: { entry, depth: 1 } };
+  vbdInner.return = vbdMemo;
+  row.__reactFiber$test = commitDeep(row, { type: 'div', stateNode: row, memoizedProps: { role: 'treeitem' }, return: vbdInner }, vbdMemo, 340);
+  pick(openMenu(f, row), 'Show in folder');
+  assert.deepEqual([calls[0].source, calls[0].uri], ['tree', entry.uri]);
+  pick(openMenu(f, row), 'Copy Full Path');
+  await new Promise(setImmediate);
+  assert.deepEqual(f.copied, ['d:\\AGENT\\src\\runtime']);
+  entry.uri = 'file:///home/me/notes.md'; entry.fileType = 1;
+  pick(openMenu(f, row), 'Copy Full Path');
+  await new Promise(setImmediate);
+  assert.equal(f.copied.at(-1), '/home/me/notes.md');
+  const native = () => { const ev = eventFor(row); f.api.onDocContextMenu(ev); assert.equal(ev.prevented, undefined); };
+  entry.fileType = 64; native(); entry.fileType = 1;
+  entry.uri = 'https://example.test/notes.md'; native(); entry.uri = 'file:///home/me/notes.md';
+  // Both branches committed-looking (or neither) is ambiguous.
+  vbdMemo.return.return = deepRoot(10, false).top;
+  native();
+});
+
+test('bailed-out Fiber tree where both branches share the committed HostRoot resolves via parent.child linkage', async () => {
+  const f = makeMenuContext();
+  f.context.cfg = { ...f.context.cfg, fileLinkContextMenu: false, pluginCardContextMenu: true };
+  const { card, plugin, gjd } = livePluginFixture(f);
+  const current = card.__reactFiber$test;
+  // Walk up to an ancestor (e.g. gjd) and link its .child -> .return down to `current`,
+  // while `stale` shares the exact same committed `gjd` (and HostRoot) via `.return` only.
+  let p = current;
+  while (p && p.return !== gjd) {
+    p.return.child = p;
+    p = p.return;
+  }
+  gjd.child = p;
+  const staleParent = { memoizedProps: { name: 'StalePlug', action: { props: {} } }, return: gjd };
+  const stale = { type: 'div', stateNode: card, memoizedProps: {}, return: staleParent, alternate: current };
+  current.alternate = stale;
+  card.__reactFiber$test = current;
+  const menu = openMenu(f, card);
+  assert.deepEqual(menu.querySelectorAll('button').map(labelOf), ['Open Plugin Folder', 'Copy Full Path', 'Disable']);
+  pick(menu, 'Copy Full Path');
+  await new Promise(setImmediate);
+  assert.equal(f.copied.at(-1), plugin.path);
+  // Flip card.__reactFiber$test to start on `stale`: must still resolve `current`.
+  card.__reactFiber$test = stale;
+  assert.ok(openMenu(f, card));
+});
+
+function mentionComposerFixture(view, draft = 'draft', { throwOnImport = false, throwOnInsertNodes = false, throwOnTrailingSpace = false } = {}) {
+  const { box, ed, model } = composerFixture(view, draft);
+  model.nodes = [];
+  model.ops = [];
+  model.discrete = [];
+  const selection = {
+    insertText(value) {
+      if (throwOnTrailingSpace && model.nodes.length > 0 && value === ' ') throw new Error('trailing space failed');
+      model.draft += value;
+      model.ops.push({ type: 'text', value });
+    },
+    insertNodes(nodes) {
+      if (throwOnInsertNodes) throw new Error('insertNodes failed');
+      for (const n of nodes) {
+        model.nodes.push(n);
+        model.ops.push({ type: 'node', node: n });
+        model.draft += `[mention:${n.payload}]`;
+      }
+    },
+  };
+  const root = {
+    getTextContent: () => model.draft,
+    selectEnd: () => selection,
+  };
+  const MentionKlass = {
+    importJSON(json) {
+      if (throwOnImport) throw new Error('importJSON failed');
+      return { type: 'contextScopeItemMention', json, payload: json?.data?.data };
+    },
+  };
+  ed.__lexicalEditor = {
+    _pendingEditorState: { _nodeMap: new Map([['root', root]]) },
+    _nodes: new Map([['contextScopeItemMention', { klass: MentionKlass }]]),
+    update(fn, opts) {
+      model.updates++;
+      model.discrete.push(opts?.discrete === true);
+      fn();
+    },
+  };
+  return { box, ed, model };
+}
+
+test('all four context menu types are enabled by default and disabled only when explicitly false', () => {
+  const f = makeMenuContext();
+  f.context.cfg = { binding: '__binding' };
+  const native = target => { const ev = eventFor(target); f.api.onDocContextMenu(ev); assert.equal(ev.prevented, undefined); };
+
+  const chatEv = contextEvent({ href: 'file:///home/user/notes.md' });
+  f.api.onDocContextMenu(chatEv);
+  assert.equal(chatEv.prevented, true);
+  f.context.cfg.fileLinkContextMenu = false;
+  native(chatEv.target);
+
+  const { img } = imageFixture(f);
+  assert.ok(openMenu(f, img));
+  f.context.cfg.imageContextMenu = false;
+  native(img);
+
+  const { row } = treeFixture(f);
+  assert.ok(openMenu(f, row));
+  f.context.cfg.fileTreeContextMenu = false;
+  native(row);
+
+  const { card } = pluginFixture(f);
+  assert.ok(openMenu(f, card));
+  f.context.cfg.pluginCardContextMenu = false;
+  native(card);
+});
+
+test('quoteToComposer inserts native contextScopeItemMention pills for files, line ranges, directories, and cleanly falls back on errors', () => {
+  const f = makeMenuContext();
+  const view = fixtureEl(f.body, 'div', { 'data-testid': 'conversation-view' });
+  const { ed, model } = mentionComposerFixture(view, 'hello');
+
+  // 1. Plain Windows file with encoded drive letter and spaces
+  const plainLink = fixtureEl(view, 'a', { href: 'file:///d%3A/AGENT/My%20Notes/readme.md' });
+  pick(openMenu(f, plainLink), 'Quote to Input');
+  assert.deepEqual(model.discrete, [true]);
+  assert.equal(ed.focused, true);
+  assert.deepEqual(JSON.parse(model.nodes[0].payload), {
+    file: { absoluteUri: 'file:///d:/AGENT/My%20Notes/readme.md' },
+  });
+  assert.deepEqual(model.ops.map(o => o.type === 'text' ? o.value : 'NODE'), [' ', 'NODE', ' ']);
+
+  // 2. Single line #L10 -> startLine: 10, endLine: 10 (already trailing space in draft -> no leading space)
+  const singleLineLink = fixtureEl(view, 'a', { href: 'file:///d:/AGENT/src/app.js#L10' });
+  pick(openMenu(f, singleLineLink), 'Quote to Input');
+  assert.deepEqual(JSON.parse(model.nodes[1].payload), {
+    fileLineRange: { absoluteUri: 'file:///d:/AGENT/src/app.js', startLine: 10, endLine: 10 },
+  });
+  assert.deepEqual(model.ops.slice(3).map(o => o.type === 'text' ? o.value : 'NODE'), ['NODE', ' ']);
+
+  // 3. Multi-line range #L10-L25, #10-25, #L12:C4-L30, and trailing space in POSIX path (#L2-L3 round-trip)
+  for (const [href, expectedUri, expectedRange] of [
+    ['file:///home/me/a%20b.ts#L10-L25', 'file:///home/me/a%20b.ts', { startLine: 10, endLine: 25 }],
+    ['file:///home/me/a b.ts#10-25', 'file:///home/me/a%20b.ts', { startLine: 10, endLine: 25 }],
+    ['file:///d%3A/src/a.js#L12:C4-L30', 'file:///d:/src/a.js', { startLine: 12, endLine: 30 }],
+    ['file:///tmp/a #L2-L3', 'file:///tmp/a%20', { startLine: 2, endLine: 3 }],
+  ]) {
+    const link = fixtureEl(view, 'a', { href });
+    pick(openMenu(f, link), 'Quote to Input');
+    const parsed = JSON.parse(model.nodes.at(-1).payload);
+    assert.equal(parsed.fileLineRange.absoluteUri, expectedUri);
+    assert.deepEqual(parsed.fileLineRange.startLine, expectedRange.startLine);
+    assert.deepEqual(parsed.fileLineRange.endLine, expectedRange.endLine);
+    assert.equal(parsed.fileLineRange.absoluteUri.includes('#'), false);
+    assert.equal(parsed.fileLineRange.absoluteUri.includes(' '), false);
+  }
+  const trailingSpaceLink = fixtureEl(view, 'a', { href: 'file:///tmp/a #L2-L3' });
+  assert.equal(openMenu(f, trailingSpaceLink).children[0].children[0].title, '/tmp/a ');
+  f.api.closeFileLinkMenu();
+
+  // 4. Inverted line range #L10-L5 and Windows pipe drive file:///C|/CON.txt are rejected
+  const native = target => { const ev = eventFor(target); f.api.onDocContextMenu(ev); assert.equal(ev.prevented, undefined); };
+  native(fixtureEl(view, 'a', { href: 'file:///home/me/a.ts#L10-L5' }));
+  native(fixtureEl(view, 'a', { href: 'file:///C|/CON.txt' }));
+  native(fixtureEl(view, 'a', { href: 'file:///C|/temp/a.txt' }));
+
+  // 5. Fallback when MentionKlass.importJSON or selection.insertNodes throws; no duplicate text when trailing space throws
+  const viewErr = fixtureEl(f.body, 'div', { 'data-testid': 'conversation-view' });
+  const errLink = fixtureEl(viewErr, 'a', { href: 'file:///home/me/fallback.md#L5' });
+  ed.closest = () => null; // isolate viewErr composer
+  const err1 = mentionComposerFixture(viewErr, 'prefix', { throwOnImport: true });
+  pick(openMenu(f, errLink), 'Quote to Input');
+  assert.equal(err1.model.draft, 'prefix @/home/me/fallback.md');
+
+  err1.box.remove();
+  const err2 = mentionComposerFixture(viewErr, 'prefix', { throwOnInsertNodes: true });
+  pick(openMenu(f, errLink), 'Quote to Input');
+  assert.equal(err2.model.draft, 'prefix @/home/me/fallback.md');
+
+  err2.box.remove();
+  const err3 = mentionComposerFixture(viewErr, 'prefix', { throwOnTrailingSpace: true });
+  pick(openMenu(f, errLink), 'Quote to Input');
+  assert.equal(err3.model.nodes.length, 1);
+  assert.equal(
+    err3.model.draft,
+    'prefix [mention:{"fileLineRange":{"absoluteUri":"file:///home/me/fallback.md","startLine":5,"endLine":5}}]'
+  );
+  assert.equal(err3.model.draft.includes('@/home/me/fallback.md'), false);
+});
+
+test('workspace tree quotes directory vs file capsules and current() invalidates on directory/file swap', () => {
+  const f = makeMenuContext();
+  const view = fixtureEl(f.body, 'div', { 'data-testid': 'conversation-view' });
+  const { model } = mentionComposerFixture(view, '');
+
+  const pane = fixtureEl(f.body, 'aside', { 'data-aux-pane-open': 'true' });
+  const tree = fixtureEl(pane, 'div', { role: 'tree' });
+  const row = fixtureEl(tree, 'div', { role: 'treeitem' });
+
+  // Mock Vbd entry: fileType 2 -> directory, fileType 1 -> file
+  const entry = { uri: 'file:///d%3A/AGENT/src/runtime', fileType: 2 };
+  const vbd = { memoizedProps: { entry } };
+  row.__reactFiber$test = commitDeep(row, { type: 'div', stateNode: row, memoizedProps: {}, return: vbd }, vbd);
+  pick(openMenu(f, row), 'Quote to Input');
+  assert.deepEqual(JSON.parse(model.nodes[0].payload), {
+    directory: { absoluteUri: 'file:///d:/AGENT/src/runtime' },
+  });
+
+  // Stale menu check when entry flips between directory and file with same URI
+  const staleMenu = openMenu(f, row);
+  entry.fileType = 1;
+  pick(staleMenu, 'Quote to Input');
+  assert.equal(model.nodes.length, 1, 'stale menu must abort when isDirectory changes');
+
+  pick(openMenu(f, row), 'Quote to Input');
+  assert.deepEqual(JSON.parse(model.nodes[1].payload), {
+    file: { absoluteUri: 'file:///d:/AGENT/src/runtime' },
+  });
+
+  // Legacy node { type: 'folder' | 'directory' | 'file' }
+  const node = { type: 'folder', path: '/workspace/docs' };
+  vbd.memoizedProps = { node };
+  pick(openMenu(f, row), 'Quote to Input');
+  assert.deepEqual(JSON.parse(model.nodes[2].payload), {
+    directory: { absoluteUri: 'file:///workspace/docs' },
+  });
+});
+
+test('uploaded data: images resolve committed Fiber mediaItem.uri into file pills; block detached roots, cross-message leaks, getters, and container escapes', () => {
+  const f = makeMenuContext();
+  const view = fixtureEl(f.body, 'div', { 'data-testid': 'conversation-view' });
+  const { model } = mentionComposerFixture(view, '');
+  const scroll = fixtureEl(view, 'div', { 'data-testid': 'user-message-media-scroll' });
+  const thumbWrap = fixtureEl(scroll, 'div', {});
+  const thumbBtn = fixtureEl(thumbWrap, 'button', { type: 'button' });
+  const img = fixtureEl(thumbBtn, 'img', { alt: 'User uploaded media 1' });
+  Object.assign(img, { src: 'data:image/png;base64,QUJD', alt: 'User uploaded media 1', naturalWidth: 64, naturalHeight: 64, complete: true });
+
+  // Build 6-layer Fiber up to Hhd with memoizedProps.mediaItem
+  const hhd = {
+    memoizedProps: {
+      mediaItem: {
+        $typeName: 'exa.codeium_common_pb.Media',
+        mimeType: 'image/png',
+        description: 'image.png',
+        uri: 'C:/Users/Alice/.user_uploaded/media_1234.png',
+      },
+    },
+  };
+  const btnFiber = { type: 'button', stateNode: thumbBtn, memoizedProps: {}, return: { memoizedProps: {}, return: { memoizedProps: {}, return: hhd } } };
+  const imgFiber = { type: 'img', stateNode: img, memoizedProps: {}, return: { memoizedProps: {}, return: btnFiber } };
+  const scrollFiber = { type: 'div', stateNode: scroll, memoizedProps: {}, return: { memoizedProps: {}, return: null } };
+  hhd.return = scrollFiber;
+  img.__reactFiber$test = commitDeep(img, imgFiber, scrollFiber.return);
+
+  const menu = openMenu(f, img);
+  const head = menu.children[0];
+  assert.equal(head.children[0].textContent, 'media_1234.png');
+  assert.equal(head.children[1].textContent, 'C:\\Users\\Alice\\.user_uploaded');
+  pick(menu, 'Quote to Input');
+  assert.deepEqual(JSON.parse(model.nodes[0].payload), {
+    file: { absoluteUri: 'file:///C:/Users/Alice/.user_uploaded/media_1234.png' },
+  });
+  assert.doesNotMatch(model.draft, /QUJD|base64/);
+
+  // Uncommitted alternate / ambiguous root must NOT resolve mediaItem.uri (falls back to text label)
+  imgFiber.alternate.return = deepRoot(320, true).top; // both committed -> ambiguous -> null
+  pick(openMenu(f, img), 'Quote to Input');
+  assert.equal(model.nodes.length, 1);
+  assert.ok(model.draft.endsWith('[Image 1: User uploaded media 1]'));
+
+  // Fiber without alternate attached to a non-current HostRoot (or mismatched stateNode / broken child link) must be rejected
+  delete imgFiber.alternate;
+  scrollFiber.return.return = deepRoot(4, false).top;
+  img.__reactFiber$test = imgFiber;
+  pick(openMenu(f, img), 'Quote to Input');
+  assert.equal(model.nodes.length, 1);
+
+  imgFiber.stateNode = thumbBtn; // wrong stateNode without alternate
+  scrollFiber.return.return = deepRoot(4, true).top;
+  pick(openMenu(f, img), 'Quote to Input');
+  assert.equal(model.nodes.length, 1);
+
+  imgFiber.stateNode = img;
+  const brokenParent = { memoizedProps: {}, child: { sibling: null }, return: deepRoot(4, true).top };
+  scrollFiber.return.return = brokenParent;
+  pick(openMenu(f, img), 'Quote to Input');
+  assert.equal(model.nodes.length, 1);
+
+  // Boundary stop: mediaItem sitting on or above user-message-media-scroll / non-ancestor DOM node must NOT be read
+  scrollFiber.return.return = deepRoot(4, true).top;
+  delete hhd.memoizedProps.mediaItem;
+  scrollFiber.memoizedProps = { mediaItem: { uri: 'C:/Users/Alice/.user_uploaded/escaped.png' } };
+  scrollFiber.return.memoizedProps = { mediaItem: { uri: 'C:/Users/Alice/.user_uploaded/escaped2.png' } };
+  pick(openMenu(f, img), 'Quote to Input');
+  assert.equal(model.nodes.length, 1);
+
+  const otherThumb = fixtureEl(scroll, 'button', { type: 'button' });
+  const nonAncestorFiber = { type: 'button', stateNode: otherThumb, memoizedProps: { mediaItem: { uri: 'C:/Users/Alice/.user_uploaded/other_thumb.png' } } };
+  img.__reactFiber$test = { type: 'img', stateNode: img, memoizedProps: {}, return: nonAncestorFiber };
+  pick(openMenu(f, img), 'Quote to Input');
+  assert.equal(model.nodes.length, 1);
+
+  // Getter trap on mediaItem must never be invoked
+  img.__reactFiber$test = imgFiber;
+  let getterCalled = 0;
+  Object.defineProperty(hhd.memoizedProps, 'mediaItem', {
+    get() { getterCalled++; return { uri: 'C:/Users/Alice/.user_uploaded/secret.png' }; },
+    configurable: true,
+  });
+  pick(openMenu(f, img), 'Quote to Input');
+  assert.equal(getterCalled, 0);
+  assert.equal(model.nodes.length, 1);
+
+  // Cross-message isolation: agent-response data: image outside user-message-media-scroll must NOT borrow mediaItem.uri
+  const response = fixtureEl(view, 'div', { 'data-testid': 'agent-response' });
+  const respImg = fixtureEl(response, 'img', { alt: 'Agent img' });
+  Object.assign(respImg, { src: 'data:image/png;base64,QUJD', naturalWidth: 32, naturalHeight: 32, complete: true });
+  respImg.__reactFiber$test = {
+    type: 'img',
+    stateNode: respImg,
+    memoizedProps: {},
+    return: { memoizedProps: { mediaItem: { uri: 'C:/Users/Alice/.user_uploaded/borrowed.png' } } },
+  };
+  pick(openMenu(f, respImg), 'Quote to Input');
+  assert.equal(model.nodes.length, 1);
+
+  // Beyond 12 Fiber layers or above [data-testid="conversation-view"] inside user-message-media-scroll must NOT be read
+  const deepBtn = fixtureEl(scroll, 'button', { type: 'button' });
+  const deepImg = fixtureEl(deepBtn, 'img', { alt: 'Deep' });
+  Object.assign(deepImg, { src: 'data:image/png;base64,QUJD', naturalWidth: 32, naturalHeight: 32, complete: true });
+  let deepChain = { memoizedProps: { media: { uri: 'C:/Users/Alice/.user_uploaded/too_deep.png' } } };
+  for (let i = 0; i < 12; i++) deepChain = { memoizedProps: {}, return: deepChain };
+  deepImg.__reactFiber$test = { type: 'img', stateNode: deepImg, memoizedProps: {}, return: deepChain };
+  pick(openMenu(f, deepImg), 'Quote to Input');
+  assert.equal(model.nodes.length, 1);
+
+  const viewBoundaryFiber = { type: 'div', stateNode: view, memoizedProps: { mediaItem: { uri: 'C:/Users/Alice/.user_uploaded/view_escape.png' } } };
+  deepImg.__reactFiber$test = { type: 'img', stateNode: deepImg, memoizedProps: {}, return: viewBoundaryFiber };
+  pick(openMenu(f, deepImg), 'Quote to Input');
+  assert.equal(model.nodes.length, 1);
+
+  // Non-DOM stateNode with a getter trap on nodeType must never have its getter invoked
+  const evilStateNode = {};
+  Object.defineProperty(evilStateNode, 'nodeType', { get() { getterCalled++; return 1; } });
+  deepImg.__reactFiber$test = {
+    type: 'img',
+    stateNode: deepImg,
+    memoizedProps: {},
+    return: { stateNode: evilStateNode, memoizedProps: {} },
+  };
+  pick(openMenu(f, deepImg), 'Quote to Input');
+  assert.equal(getterCalled, 0);
+
+  // External https:// image without local path generates { link: { url } } stripping credentials/query/hash
+  const extImg = fixtureEl(response, 'img', { alt: 'Remote' });
+  Object.assign(extImg, { src: 'https://user:pass@images.test/dir/photo.jpg?token=SECRET#frag', naturalWidth: 40, naturalHeight: 40, complete: true });
+  pick(openMenu(f, extImg), 'Quote to Input');
+  assert.deepEqual(JSON.parse(model.nodes[1].payload), {
+    link: { url: 'https://images.test/dir/photo.jpg' },
+  });
+  assert.doesNotMatch(model.nodes[1].payload, /user|pass|SECRET|frag/);
+
+  // Overlong https:// (> 2048 chars) falls back to plain text label instead of link pill
+  extImg.src = 'https://images.test/' + 'a'.repeat(2040) + '.png';
+  pick(openMenu(f, extImg), 'Quote to Input');
+  assert.equal(model.nodes.length, 2);
+  assert.ok(model.draft.includes('[Image '));
 });

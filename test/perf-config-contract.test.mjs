@@ -732,6 +732,15 @@ test('C4: sanitizeConfig validates every CONFIG_VALIDATORS entry and pollInterva
   assert.equal(cdp.sanitizeConfig({ nativeContextRing: false }).nativeContextRing, 'hide');
   assert.equal(cdp.sanitizeConfig({ pinRightPane: 'usage-monitor' }).pinRightPane, 'off');
   assert.equal(cdp.sanitizeConfig({ usageMonitorCompat: true }).usageStatsEnabled, false);
+
+  // New-install template config.example.json stays aligned with DEFAULT_CONFIG for all 4 context menu switches,
+  // while explicit false overrides continue to be preserved by sanitizeConfig.
+  const exampleCfg = JSON.parse(fs.readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  for (const ctxKey of ['fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu']) {
+    assert.equal(exampleCfg[ctxKey], true, `config.example.json ${ctxKey} must default true`);
+    assert.equal(exampleCfg[ctxKey], cdp.DEFAULT_CONFIG[ctxKey]);
+    assert.equal(cdp.sanitizeConfig({ [ctxKey]: false })[ctxKey], false);
+  }
 });
 
 test('C4: autoTranslateThoughts dead field is removed from ai-translate-core and sidecar save API', () => {

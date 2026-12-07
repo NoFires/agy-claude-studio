@@ -6,6 +6,31 @@
       });
     }
 
+    function isContainedIn(root, node) {
+      if (!root || !node) return false;
+      if (typeof root.contains === 'function') return root.contains(node);
+      let cur = node;
+      while (cur) {
+        if (cur === root) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+
+    function closestRowKey(node) {
+      if (!node) return '';
+      if (typeof node.closest === 'function') {
+        return node.closest('[data-row-key]')?.getAttribute?.('data-row-key') || '';
+      }
+      let cur = node;
+      while (cur) {
+        const rk = cur.getAttribute?.('data-row-key');
+        if (rk) return rk;
+        cur = cur.parentElement;
+      }
+      return '';
+    }
+
     function renderForm(cfg, { force = false } = {}) {
       document.documentElement.toggleAttribute('data-sidebar-compact', Boolean(cfg?.sidebarCompact));
       const t = getT();
@@ -23,6 +48,19 @@
         }
         if (sidebarGlassDragging || sidebarGlassDraftOpacity !== null || document.activeElement?.classList?.contains?.('claude-range')) {
           return;
+        }
+      }
+      const activeEl = document.activeElement;
+      let focusTarget = null;
+      if (activeEl && isContainedIn(container, activeEl)) {
+        const ctxKey = activeEl.getAttribute?.('data-ctx-key');
+        if (ctxKey) {
+          focusTarget = { kind: 'ctx-pill', key: ctxKey };
+        } else {
+          const rowKey = closestRowKey(activeEl);
+          if (rowKey) {
+            focusTarget = { kind: 'row-control', rowKey, tag: activeEl.tagName };
+          }
         }
       }
       lastFormRenderKey = nextKey;
@@ -136,7 +174,12 @@
         );
 
         for (const key of renderKeys) {
-          if (key === 'thoughtAutoTranslate') continue;
+          if (
+            key === 'thoughtAutoTranslate' ||
+            key === 'imageContextMenu' ||
+            key === 'pluginCardContextMenu' ||
+            key === 'fileTreeContextMenu'
+          ) continue;
           const itemDef = t.items[key];
           if (!itemDef) continue;
           const subTitleKey = subgroupMap.get(key);
@@ -265,6 +308,89 @@
             continue;
           }
 
+          if (key === 'fileLinkContextMenu') {
+            const ctxOn = isAnyContextMenuOn(cfg);
+            const ctxItem = t.items?.contextMenus;
+            const ctxTitle = ctxItem?.[0] || labelText;
+            const ctxDesc = ctxItem?.[1] || descText;
+
+            const mainRow = document.createElement('div');
+            mainRow.className = 'row';
+            mainRow.setAttribute('data-row-key', 'contextMenus');
+
+            const mainLabel = document.createElement('div');
+            mainLabel.className = 'row-label';
+            const mainName = document.createElement('div');
+            mainName.className = 'row-name';
+            mainName.textContent = ctxTitle;
+            const mainDesc = document.createElement('div');
+            mainDesc.className = 'row-desc';
+            mainDesc.textContent = ctxDesc;
+            mainLabel.append(mainName, mainDesc);
+
+            const sw = document.createElement('label');
+            sw.className = 'switch';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = ctxOn;
+            cb.setAttribute('aria-label', ctxTitle);
+            cb.addEventListener('change', () => {
+              const latestCfg = typeof getEffectiveConfig === 'function' ? getEffectiveConfig() : currentConfig;
+              const nextVal = !isAnyContextMenuOn(latestCfg);
+              cb.checked = nextVal;
+              const updates = Object.fromEntries(CONTEXT_MENU_KEYS.map((k) => [k, nextVal]));
+              void saveMany(updates, 'contextMenus');
+            });
+            const track = document.createElement('span');
+            track.className = 'switch-track';
+            sw.append(cb, track);
+            mainRow.append(mainLabel, sw);
+            body.appendChild(mainRow);
+
+            if (ctxOn) {
+              const subRow = document.createElement('div');
+              subRow.className = 'row is-stacked is-attached-sub';
+              subRow.setAttribute('data-row-key', 'contextMenuTypes');
+
+              const grid = document.createElement('div');
+              grid.className = 'ctx-menu-grid';
+              grid.setAttribute('role', 'group');
+              grid.setAttribute('aria-label', ctxTitle);
+
+              for (const subKey of CONTEXT_MENU_KEYS) {
+                const subOn = cfg?.[subKey] !== false;
+                const pillLabel = t.contextMenuPills?.[subKey] || t.items?.[subKey]?.[0] || subKey;
+                const fullLabel = t.items?.[subKey]?.[0] || pillLabel;
+                const pillBtn = document.createElement('button');
+                pillBtn.type = 'button';
+                pillBtn.className = 'ctx-menu-pill' + (subOn ? ' is-on' : '');
+                pillBtn.setAttribute('role', 'switch');
+                pillBtn.setAttribute('aria-checked', String(subOn));
+                pillBtn.setAttribute('data-ctx-key', subKey);
+                pillBtn.title = fullLabel;
+
+                const dot = document.createElement('span');
+                dot.className = 'ctx-menu-pill-dot';
+                dot.setAttribute('aria-hidden', 'true');
+
+                const lbl = document.createElement('span');
+                lbl.className = 'ctx-menu-pill-lbl';
+                lbl.textContent = pillLabel;
+
+                pillBtn.append(dot, lbl);
+                pillBtn.addEventListener('click', () => {
+                  const latestCfg = typeof getEffectiveConfig === 'function' ? getEffectiveConfig() : currentConfig;
+                  const nextSubOn = !(latestCfg?.[subKey] !== false);
+                  void saveOne(subKey, nextSubOn);
+                });
+                grid.appendChild(pillBtn);
+              }
+              subRow.appendChild(grid);
+              body.appendChild(subRow);
+            }
+            continue;
+          }
+
           if (key === 'sidebarGlassOpacity') {
             if (cfg.glassEffect === false) continue;
             const isLegacyV2Solid =
@@ -372,7 +498,7 @@
             const cb = document.createElement('input');
             cb.type = 'checkbox';
             cb.checked =
-              key === 'glassEffect' || key === 'orchestratorSwitch' || key === 'pluginPageTranslate' || key === 'thoughtTranslate' || key === 'fileLinkContextMenu' || key === 'toolbarPluginPin' || key === 'workedForSummary' || key === 'conversationFork' || key === 'quotaAutoRetry' || key === 'compactEnhance' || key === 'geminiLoader' || key === 'hudTopBarQuota'
+              key === 'glassEffect' || key === 'orchestratorSwitch' || key === 'pluginPageTranslate' || key === 'thoughtTranslate' || key === 'toolbarPluginPin' || key === 'workedForSummary' || key === 'conversationFork' || key === 'quotaAutoRetry' || key === 'compactEnhance' || key === 'geminiLoader' || key === 'hudTopBarQuota'
                 ? cfg[key] !== false
                 : key === 'mascot'
                 ? cfg[key] === 'crab'
@@ -647,6 +773,27 @@
         if (group.id === 'translation') body.appendChild(buildUiStringCollector(t.collector));
         sec.appendChild(body);
         container.appendChild(sec);
+      }
+      if (focusTarget) {
+        let restoreEl = null;
+        if (focusTarget.kind === 'ctx-pill') {
+          restoreEl = container.querySelector?.(`button.ctx-menu-pill[data-ctx-key="${focusTarget.key}"]`)
+            || container.querySelector?.('[data-row-key="contextMenus"] input[type="checkbox"]')
+            || container.querySelector?.('[data-row-key="contextMenus"] input');
+        } else if (focusTarget.kind === 'row-control') {
+          const rowNode = container.querySelector?.(`[data-row-key="${focusTarget.rowKey}"]`);
+          if (rowNode) {
+            const tagSel = focusTarget.tag === 'SELECT' ? 'select' : focusTarget.tag === 'BUTTON' ? 'button' : 'input';
+            restoreEl = rowNode.querySelector?.(tagSel) || rowNode.querySelector?.('input, select, button');
+          }
+        }
+        if (restoreEl && typeof restoreEl.focus === 'function') {
+          try {
+            restoreEl.focus({ preventScroll: true });
+          } catch {
+            restoreEl.focus();
+          }
+        }
       }
       renderNotifySection({ rebuildCreds: !notifyDirty });
       renderSettingsRail();

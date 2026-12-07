@@ -63,9 +63,12 @@ function parseMenuUri(uri, platform = process.platform) {
   if (platform === 'win32' && (/[<>|?*]/.test(filename) || filename.slice(3).split('\\').some(part =>
     /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part)))) return null;
   const hash = uri.indexOf('#');
-  const match = hash < 0 ? null : /^#L?([1-9]\d{0,7})(?::C?([1-9]\d{0,7}))?(?:-L?[1-9]\d{0,7})?$/i.exec(uri.slice(hash));
+  const match = hash < 0 ? null : /^#L?([1-9]\d{0,7})(?::C?([1-9]\d{0,7}))?(?:-L?([1-9]\d{0,7})(?::C?[1-9]\d{0,7})?)?$/i.exec(uri.slice(hash));
   if (hash >= 0 && !match) return null;
-  return { filename, line: match ? Number(match[1]) : 0, column: match ? Number(match[2] || 1) : 0 };
+  const line = match ? Number(match[1]) : 0;
+  const endLine = match?.[3] ? Number(match[3]) : 0;
+  if (endLine && endLine < line) return null;
+  return { filename, line, column: match ? Number(match[2] || 1) : 0 };
 }
 
 // Check containment both BEFORE inspecting descendant components and AFTER canonicalizing.
@@ -132,14 +135,15 @@ function copyWindowsFile(uri, env, run = execFile) {
 
 async function performFileMenuAction(data, {
   platform = process.platform, env = process.env, fetchFn = globalThis.fetch,
-  conversationId = '', allowedRoots, pluginsRoot = path.join(homedir(), '.gemini', 'config', 'plugins'),
+  conversationId = '', allowedRoots, fallbackWorkspaceUris = null,
+  pluginsRoot = path.join(homedir(), '.gemini', 'config', 'plugins'),
   appDataDir = path.join(homedir(), '.gemini', 'antigravity'), executable = isExecutable,
   config = () => cdp.readConfig(), stillCurrent = hostEnabled, nativeAction = cdp.openLocalFileActionAsync,
   launch = spawnDetachedSafe, clipboard = copyWindowsFile,
 } = {}) {
   const { mode, uri, source = 'chat', toolId } = data || {};
   const key = feature.get(source);
-  const enabled = () => key && (source === 'chat' ? config()?.[key] !== false : config()?.[key] === true);
+  const enabled = () => Boolean(key && config()?.[key] !== false);
   if (!enabled()) return fail('disabled');
   if ((source === 'plugin' ? mode !== 'open-plugin' : !modes.has(mode)) ||
       (source === 'tree' && mode === 'open')) return fail('invalid-mode');
@@ -151,6 +155,23 @@ async function performFileMenuAction(data, {
   else if (allowedRoots) roots = allowedRoots; // transport never accepts test/host options from the payload
   else {
     roots = (await collectKnownWorkspaceAllowlist({ env, fetchFn, rootsOnly: true, conversationId })).dirs;
+    // MCP host processes may lack ANTIGRAVITY_CSRF_TOKEN for direct LS RPCs; fall back
+    // to host-verified workspace URIs read from the originating Antigravity document.
+    if (roots.size === 0 && typeof fallbackWorkspaceUris === 'function') {
+      let uris = null;
+      try { uris = await fallbackWorkspaceUris(); } catch {}
+      if (Array.isArray(uris)) {
+        for (const raw of uris.slice(0, 64)) {
+          const parsed = typeof raw === 'string' && !raw.includes('#') ? parseMenuUri(raw, platform) : null;
+          if (!parsed) continue;
+          try {
+            if (!lstatSync(parsed.filename).isDirectory()) continue;
+            const real = realpathSync.native(parsed.filename);
+            roots.add(platform === 'win32' ? real.toLowerCase() : real);
+          } catch {}
+        }
+      }
+    }
     if (/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(conversationId)) {
       const artifactDir = authorizedNode([appDataDir], path.join(appDataDir, 'brain', conversationId));
       if (artifactDir?.directory) roots.add(artifactDir.canonical);

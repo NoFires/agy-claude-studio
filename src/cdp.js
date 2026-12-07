@@ -179,9 +179,9 @@ const DEFAULT_CONFIG = {
   orchestratorSwitch: true,
   pluginPageTranslate: true,
   fileLinkContextMenu: true,
-  imageContextMenu: false,
-  pluginCardContextMenu: false,
-  fileTreeContextMenu: false,
+  imageContextMenu: true,
+  pluginCardContextMenu: true,
+  fileTreeContextMenu: true,
   compactChatLayout: false,
   branchEditResend: false,
   windowUnreadBadge: false,
@@ -919,6 +919,72 @@ async function captureBindingDocument(session, trustedSource, id, strict = true)
   return { url, current, sameWorld, evaluate };
 }
 
+async function readOriginWorkspaceUris(origin, conversationId) {
+  let projectId = '';
+  try {
+    const raw = new URL(origin.url).searchParams.get('project') || '';
+    if (/^[a-zA-Z0-9_-]{1,80}$/.test(raw)) projectId = raw;
+  } catch {}
+  if (!conversationId && !projectId) return [];
+  const expr = `(() => {
+    const cid = ${JSON.stringify(conversationId || '')};
+    const pid = ${JSON.stringify(projectId)};
+    const root = document.getElementById('root') || document.body?.firstElementChild;
+    const fk = root && Object.keys(root).find(k => k.startsWith('__reactContainer$') || k.startsWith('__reactFiber$'));
+    if (!fk) return [];
+    const seen = new Set();
+    const q = [root[fk]];
+    let store = null;
+    for (let steps = 0; q.length && !store && steps < 4000; steps++) {
+      const f = q.shift();
+      if (!f || seen.has(f)) continue;
+      seen.add(f);
+      const p = f.memoizedProps;
+      const s = p && (p.store || p.value?.store);
+      if (s && typeof s.getState === 'function') { store = s; break; }
+      if (f.child) q.push(f.child);
+      if (f.sibling) q.push(f.sibling);
+    }
+    const st = store?.getState?.();
+    if (!st || typeof st !== 'object') return [];
+    const uris = new Set();
+    const add = u => { if (typeof u === 'string' && u.length <= 4096 && /^file:\\/\\//i.test(u)) uris.add(u); };
+    const addWorkspaces = entry => {
+      if (!entry || typeof entry !== 'object') return;
+      for (const list of [entry.workspaces, entry.trajectoryMetadata?.workspaces]) {
+        if (!Array.isArray(list)) continue;
+        for (const ws of list) add(ws?.workspaceFolderAbsoluteUri);
+      }
+    };
+    if (cid) {
+      for (const v of Object.values(st)) {
+        if (!v || typeof v !== 'object') continue;
+        if (v.trajectorySummaries?.[cid]) addWorkspaces(v.trajectorySummaries[cid]);
+        if (v.summaries?.[cid]) addWorkspaces(v.summaries[cid]);
+        if (v.queries && typeof v.queries === 'object') {
+          for (const qv of Object.values(v.queries)) {
+            if (qv?.data?.trajectorySummaries?.[cid]) addWorkspaces(qv.data.trajectorySummaries[cid]);
+          }
+        }
+      }
+      const ncw = st.newConvoWorkspace?.workspaceUrisByCascadeId?.[cid];
+      if (Array.isArray(ncw)) for (const u of ncw) add(u);
+      else add(ncw);
+    }
+    if (pid && Array.isArray(st.sidebarProjects?.projects)) {
+      for (const proj of st.sidebarProjects.projects) {
+        if (proj?.id === pid && Array.isArray(proj.folderUris)) {
+          for (const u of proj.folderUris) add(u);
+        }
+      }
+    }
+    return Array.from(uris).slice(0, 64);
+  })()`;
+  const res = await origin.evaluate(expr);
+  const val = res?.result?.value;
+  return Array.isArray(val) ? val.filter(u => typeof u === 'string').slice(0, 64) : [];
+}
+
 // Both Node watchers use one gate. Recheck the exact initiating document after async
 // workspace lookup, and return the response ONLY to its original execution context.
 async function handleFileMenuBinding({ msg, session, executionContextId, trustedSource, enabled, action }) {
@@ -930,10 +996,11 @@ async function handleFileMenuBinding({ msg, session, executionContextId, trusted
   const stillCurrent = async () => enabled() && await origin.current() && enabled();
   // A renderer payload cannot authorize an artifact directory by supplying someone else's conversation ID.
   const conversationId = /^\/c\/([a-f0-9-]{36})\/?$/i.exec(new URL(origin.url).pathname)?.[1] || '';
+  const fallbackWorkspaceUris = () => readOriginWorkspaceUris(origin, conversationId);
   let result;
   try {
     const perform = action || (await import('../sidecars/studio/server/file-menu.mjs')).performFileMenuAction;
-    result = await perform(msg, { stillCurrent, conversationId });
+    result = await perform(msg, { stillCurrent, conversationId, fallbackWorkspaceUris });
   } catch { result = { ok: false, reason: 'unavailable' }; }
   if (!await stillCurrent()) return;
   const reply = { requestId, mode, ok: result.ok === true };

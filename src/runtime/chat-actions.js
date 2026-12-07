@@ -20,7 +20,7 @@
   let fileToastTimer = null;
 
   function menuEnabled(source, config = runtime.cfg) {
-    return !runtime.destroyed && (source === 'chat' ? config.fileLinkContextMenu !== false : config[MENU_FLAGS[source]] === true);
+    return !runtime.destroyed && Boolean(MENU_FLAGS[source] && config[MENU_FLAGS[source]] !== false);
   }
 
   function clearFileLinkToast() {
@@ -79,19 +79,31 @@
   function decodeLocalFileUriForDisplay(rawUri) {
     if (typeof rawUri !== 'string' || rawUri.length > 4096 || /[\x00-\x1f\x7f"\\]/.test(rawUri)) return null;
     // Inspect before URL normalization, which would silently erase dot segments.
-    const match = /^file:\/\/(\/[^?#]*)(?:#L?[1-9]\d{0,7}(?::C?[1-9]\d{0,7})?(?:-L?[1-9]\d{0,7})?)?$/i.exec(rawUri);
+    const match = /^file:\/\/(\/[^?#]*)(?:#L?([1-9]\d{0,7})(?::C?[1-9]\d{0,7})?(?:-L?([1-9]\d{0,7})(?::C?[1-9]\d{0,7})?)?)?$/i.exec(rawUri);
     if (!match || /%2f|%5c/i.test(match[1])) return null;
     let decoded;
     try { decoded = decodeURIComponent(match[1]); } catch { return null; }
     if (decoded.includes('//') || /[\x00-\x1f\x7f"\\]/.test(decoded) || decoded.split('/').some(s => s === '.' || s === '..')) return null;
+    if (/^\/[A-Za-z]\|(?:\/|$)/.test(decoded)) return null;
     const isWinPath = /^\/[A-Za-z]:(?:\/|$)/.test(decoded);
     if (isWinPath && (/[<>|?*:]/.test(decoded.slice(3)) || decoded.slice(3).split('/').some(part =>
       /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part)))) return null;
+    const start = match[2] ? Number.parseInt(match[2], 10) : null;
+    const end = match[3] ? Number.parseInt(match[3], 10) : start;
+    if (start !== null && (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start)) return null;
+    const cleanUri = 'file://' + decoded.split('/').map((seg, idx) => (isWinPath && idx === 1 ? seg : encodeURIComponent(seg))).join('/');
     const fullPath = isWinPath ? decoded.slice(1).replace(/\//g, '\\') : decoded;
     const sep = isWinPath ? '\\' : '/';
     const clean = fullPath.replace(/[\\/]+$/, '');
     const idx = clean.lastIndexOf(sep);
-    return { fullPath, baseName: clean.slice(idx + 1) || fullPath, dirName: idx < 0 ? '' : clean.slice(0, idx), uri: rawUri };
+    return {
+      fullPath,
+      baseName: clean.slice(idx + 1) || fullPath,
+      dirName: idx < 0 ? '' : clean.slice(0, idx),
+      uri: rawUri,
+      cleanUri,
+      ...(start !== null ? { startLine: start, endLine: end } : {}),
+    };
   }
 
   function localPathInfo(value) {
@@ -109,26 +121,45 @@
     return obj && Object.getOwnPropertyDescriptor(obj, key)?.value;
   }
 
-  function rowFiberData(row, read, hostParent = null) {
+  // Live Antigravity HostRoot sits ~276-350 Fibers above chat/tree nodes.
+  const FIBER_ROOT_CAP = 1024;
+
+  function committedFiber(row) {
     if (!row) return null;
     const key = Object.keys(row).find(k => k.startsWith('__reactFiber$'));
-    let fiber = key && ownData(row, key);
-    const alt = ownData(fiber, 'alternate');
-    if (alt) {
-      // A recycled host node can still point at yesterday's Fiber. Read only
-      // the unambiguous committed branch; unknown host layouts retain native UI.
-      const committed = start => {
-        if (ownData(start, 'stateNode') !== row) return false;
-        for (let f = start, d = 0; f && d < 128; f = ownData(f, 'return'), d++) {
-          if (ownData(f, 'tag') === 3) return ownData(ownData(f, 'stateNode'), 'current') === f;
+    const fiber = key && ownData(row, key);
+    if (!fiber) return null;
+    // A recycled or bailed-out host node can still point at an old Fiber whose
+    // .return chain shares the committed HostRoot. Verify parent.child linkage
+    // whenever child pointers exist so detached branches fail immediately.
+    const committed = (start, requireRoot) => {
+      if (ownData(start, 'stateNode') !== row) return false;
+      for (let f = start, d = 0; f && d < FIBER_ROOT_CAP; d++) {
+        if (ownData(f, 'tag') === 3) return ownData(ownData(f, 'stateNode'), 'current') === f;
+        const parent = ownData(f, 'return');
+        if (!parent) return !requireRoot;
+        const firstChild = ownData(parent, 'child');
+        if (firstChild !== undefined) {
+          let linked = false;
+          for (let s = firstChild, h = 0; s && h < 4096; s = ownData(s, 'sibling'), h++) {
+            if (s === f) { linked = true; break; }
+          }
+          if (!linked) return false;
         }
-        return false;
-      };
-      const first = committed(fiber), second = committed(alt);
-      if (first === second) return null;
-      if (second) fiber = alt;
-    }
-    for (let i = 0; fiber && i < 5; i++, fiber = ownData(fiber, 'return')) {
+        f = parent;
+      }
+      return false;
+    };
+    const alt = ownData(fiber, 'alternate');
+    if (!alt) return committed(fiber, false) ? fiber : null;
+    const first = committed(fiber, true), second = committed(alt, true);
+    if (first === second) return null;
+    return second ? alt : fiber;
+  }
+
+  function rowFiberData(row, read, hostParent = null, maxSteps = 8) {
+    let fiber = committedFiber(row);
+    for (let i = 0; fiber && i < maxSteps; i++, fiber = ownData(fiber, 'return')) {
       const host = ownData(fiber, 'stateNode');
       if (i && (typeof ownData(fiber, 'type') === 'string' || host?.nodeType === 1) && !(hostParent && host === hostParent)) break;
       const found = read(ownData(fiber, 'memoizedProps'));
@@ -139,17 +170,64 @@
 
   function chatFileInfo(el, view) {
     if (!view) return null;
+    // Live mentions: <bdi.context-scope-mention><button data-uri="file:///...">.
+    const uriEl = el.closest('[data-uri]');
+    const fromUri = uriEl && decodeLocalFileUriForDisplay(uriEl.getAttribute('data-uri'));
+    if (fromUri) return fromUri;
     const anchor = el.closest('a[href]');
     if (anchor) return decodeLocalFileUriForDisplay(anchor.getAttribute('href'));
-    const pill = el.closest('bdi.context-scope-mention, [data-quotable-inline="true"], .context-scope-mention, [role="link"], [data-href]');
+    const pill = el.closest('bdi.context-scope-mention, [data-quotable-inline="true"], .context-scope-mention, [role="link"], [data-href], [data-uri]');
     if (!pill) return null;
-    const fromProps = p => decodeLocalFileUriForDisplay(ownData(p, 'href') || ownData(ownData(ownData(p, 'node'), 'properties'), 'href'));
+    const fromProps = p => decodeLocalFileUriForDisplay(ownData(p, 'href') || ownData(p, 'data-uri') ||
+      ownData(ownData(ownData(p, 'node'), 'properties'), 'href'));
     const parent = pill.parentElement;
-    const wrapper = parent && parent !== view && parent.children.length === 1 && parent.tagName === 'SPAN' ? parent : null;
-    return decodeLocalFileUriForDisplay(pill.getAttribute('data-href')) || rowFiberData(pill, fromProps, wrapper) || rowFiberData(wrapper, fromProps);
+    const mentionWrap = pill.tagName === 'BUTTON' && parent?.tagName === 'BDI' && parent.classList.contains('context-scope-mention');
+    const wrapper = parent && parent !== view && parent.children.length === 1 && (parent.tagName === 'SPAN' || mentionWrap) ? parent : null;
+    const attr = pill.getAttribute('data-uri') || pill.getAttribute('data-href') || pill.querySelector?.('[data-uri]')?.getAttribute('data-uri');
+    return decodeLocalFileUriForDisplay(attr) || rowFiberData(pill, fromProps, wrapper) || rowFiberData(wrapper, fromProps);
+  }
+
+  // Live /customizations/installed: GJd(plugins) -> O3(key=path|name, name, action=<W3 .../>)
+  // -> div[data-testid="customization-card"]. Read committed own data props only.
+  function customizationPluginInfo(card) {
+    let fiber = committedFiber(card);
+    let o3 = null, o3Key = null, plugins = null;
+    for (let i = 0; fiber && i < 12 && !plugins; i++, fiber = ownData(fiber, 'return')) {
+      const p = ownData(fiber, 'memoizedProps');
+      if (!p || typeof p !== 'object') continue;
+      const list = ownData(p, 'plugins');
+      if (o3 && Array.isArray(list)) { plugins = list; break; }
+      const action = ownData(p, 'action');
+      const name = ownData(p, 'name');
+      if (typeof name !== 'string' || !action || typeof action !== 'object') continue;
+      if (!o3) o3 = p;
+      else if (name !== ownData(o3, 'name')) return null;
+      const key = ownData(fiber, 'key');
+      if (o3Key == null && typeof key === 'string' && key) o3Key = key;
+    }
+    if (!o3 || !plugins) return null;
+    const o3Name = ownData(o3, 'name');
+    const cardName = card.getAttribute('data-card-name');
+    if (cardName != null && cardName !== o3Name) return null;
+    let matches = o3Key ? plugins.filter(x => ownData(x, 'path') === o3Key || ownData(x, 'name') === o3Key) : [];
+    if (!matches.length) matches = plugins.filter(x => ownData(x, 'displayName') === o3Name || ownData(x, 'name') === o3Name);
+    if (matches.length !== 1) return null;
+    const x = matches[0];
+    const file = localPathInfo(ownData(x, 'path') || ownData(x, 'installPath'));
+    if (!file) return null;
+    const actionProps = ownData(ownData(o3, 'action'), 'props');
+    const isDisabled = Boolean(ownData(actionProps, 'pluginDisabled') ?? ownData(x, 'disabled'));
+    const onToggle = ownData(actionProps, 'onToggle');
+    const busy = Boolean(ownData(actionProps, 'disabled')) || Boolean(ownData(x, 'forceDisabled'));
+    return { ...file, source: 'plugin', target: card, enabled: !isDisabled, onToggle: typeof onToggle === 'function' && !busy ? onToggle : null };
   }
 
   function pluginInfo(el) {
+    const liveCard = el.closest('[data-testid="customization-card"]');
+    if (liveCard) {
+      return liveCard.closest('[data-testid="customizations-installed-plugins"], [data-testid="customizations-installed"]') ?
+        customizationPluginInfo(liveCard) : null;
+    }
     const card = el.closest('[data-testid="installed-plugin-card"]');
     const view = card?.closest('[data-testid="plugins-view"], main');
     if (!view?.querySelector('nav[data-testid="plugins-tabs"]')) return null;
@@ -169,44 +247,106 @@
     const tree = row?.closest('[role="tree"]');
     if (!tree?.closest('[data-aux-pane-open="true"]')) return null;
     const file = rowFiberData(row, p => {
+      // Live Vbd memo row: entry { uri, fileType: 1 file | 2 directory }.
+      const entry = ownData(p, 'entry');
+      const fileType = ownData(entry, 'fileType');
+      if (entry && (fileType === 1 || fileType === 2)) {
+        const info = localPathInfo(ownData(entry, 'uri') || ownData(entry, 'path'));
+        return info && { ...info, isDirectory: fileType === 2 };
+      }
       const node = ownData(p, 'node') || ownData(p, 'item');
-      if (!['file', 'directory', 'folder'].includes(ownData(node, 'type'))) return null;
-      return localPathInfo(ownData(node, 'uri') || ownData(node, 'path'));
+      const nodeType = ownData(node, 'type');
+      if (!['file', 'directory', 'folder'].includes(nodeType)) return null;
+      const info = localPathInfo(ownData(node, 'uri') || ownData(node, 'path'));
+      return info && { ...info, isDirectory: nodeType === 'directory' || nodeType === 'folder' };
     });
     return file && { ...file, source: 'tree', target: row };
   }
 
-  const MESSAGE_SEL = '[data-testid="agent-response"], [data-testid="user-message-bubble"], [data-testid="user-message-content"]';
+  const MEDIA_SCROLL_SEL = '[data-testid="user-message-media-scroll"]';
+  const MESSAGE_SEL = '[data-testid="agent-response"], [data-testid="user-message-bubble"], [data-testid="user-message-content"], ' + MEDIA_SCROLL_SEL;
+
+  // The live uploaded-media thumbnail is a preview <button> wrapping exactly one <img>.
+  function mediaThumbImage(btn) {
+    if (!btn?.closest(MEDIA_SCROLL_SEL)) return null;
+    const imgs = btn.querySelectorAll('img');
+    return imgs.length === 1 && imgs[0].getAttribute('data-testid') !== 'user-message-video-preview' ? imgs[0] : null;
+  }
+
+  function imageMediaFile(img) {
+    const mediaScroll = img.closest(MEDIA_SCROLL_SEL);
+    if (!mediaScroll) return null;
+    let fiber = committedFiber(img);
+    for (let i = 0; fiber && i < 12; i++, fiber = ownData(fiber, 'return')) {
+      const host = ownData(fiber, 'stateNode');
+      const isDomHost = Boolean(host && (typeof Element === 'function' ? host instanceof Element : ownData(host, 'nodeType') === 1));
+      if (i && isDomHost) {
+        const testId = host.getAttribute?.('data-testid');
+        if (host === mediaScroll || !nodeContains(host, img) ||
+            testId === 'user-message-media-scroll' || testId === 'agent-response' ||
+            testId === 'user-message-bubble' || testId === 'user-message-content' ||
+            testId === 'conversation-view') break;
+      }
+      const props = ownData(fiber, 'memoizedProps');
+      const mediaUri = ownData(ownData(props, 'mediaItem'), 'uri') || ownData(ownData(props, 'media'), 'uri');
+      const file = localPathInfo(mediaUri);
+      if (file) return file;
+    }
+    return null;
+  }
 
   function imageInfo(img, view) {
-    if (!view || !img.closest(MESSAGE_SEL) || img.closest('button, [role="button"], [role="toolbar"], [data-testid="cascade-system-message-toolbar"]')) return null;
+    if (!view || !img.closest(MESSAGE_SEL) || img.getAttribute('data-testid') === 'user-message-video-preview' ||
+        img.closest('.context-scope-mention, [data-uri], [role="toolbar"], [data-testid="cascade-system-message-toolbar"]')) return null;
+    const btn = img.closest('button, [role="button"]');
+    if (btn && mediaThumbImage(btn) !== img) return null;
     const src = img.currentSrc || img.src;
-    if (typeof src !== 'string' || !/^(?:https?:\/\/|file:\/\/|blob:|data:image\/(?:png|jpeg|webp|gif|avif);base64,)/i.test(src)) return null;
-    const file = /^file:/i.test(src) ? decodeLocalFileUriForDisplay(src) : null;
+    if (typeof src !== 'string' || /\/symbols-icons\//i.test(src) || /\/symbols-icons\//i.test(img.getAttribute('src') || '') ||
+        !/^(?:https?:\/\/|file:\/\/|blob:|data:image\/(?:png|jpeg|webp|gif|avif);base64,)/i.test(src)) return null;
+    const file = /^file:/i.test(src) ? decodeLocalFileUriForDisplay(src) : imageMediaFile(img);
     if (/^file:/i.test(src) && !file) return null;
     // Never insert a data/blob URL, signed query string or credentials in a draft.
     const alt = String(img.alt || '').slice(0, 160).replace(/[\x00-\x1f\x7f]/g, ' ').trim();
     const baseName = file?.baseName || alt || uiText(getLang()).fileMenuImage || 'Image';
     let reference;
+    let linkUrl = null;
     if (file) reference = '@' + file.fullPath;
     else if (/^https?:/i.test(src)) {
       let url;
       try { url = new URL(src); } catch { return null; }
       const clean = url.origin + url.pathname;
-      reference = clean.length <= 2048 ? clean : null;
+      if (clean.length <= 2048) {
+        reference = clean;
+        if (url.protocol === 'https:' && url.origin !== 'null') linkUrl = clean;
+      }
     }
     if (!reference) {
       const ordinal = Array.from(view.querySelectorAll('img')).filter(el => el.closest(MESSAGE_SEL)).indexOf(img) + 1;
       reference = '[' + (uiText(getLang()).fileMenuImage || 'Image') + (ordinal > 0 ? ' ' + ordinal : '') + (alt ? ': ' + alt : '') + ']';
     }
-    return { source: 'image', target: img, view, src, baseName, reference };
+    return {
+      source: 'image',
+      target: img,
+      view,
+      src,
+      baseName,
+      reference,
+      ...(file ? { uri: file.uri, cleanUri: file.cleanUri, fullPath: file.fullPath, dirName: file.dirName } : {}),
+      ...(linkUrl ? { linkUrl } : {}),
+    };
   }
 
   function getContextInfo(el) {
     if (!el?.closest || isOwnPluginNode(el) || el.closest('[contenteditable="true"], textarea, input, [data-testid="agent-input-box"], [hidden], [inert], [aria-hidden="true"]')) return null;
     const view = el.closest('[data-testid="conversation-view"]');
     if (view) {
-      if (el.tagName === 'IMG') return menuEnabled('image') ? imageInfo(el, view) : null;
+      if (el.tagName === 'IMG') {
+        const image = menuEnabled('image') ? imageInfo(el, view) : null;
+        // A file-type icon inside a live mention pill belongs to the file link.
+        if (image || !el.closest('.context-scope-mention, [data-uri]')) return image;
+      }
+      const thumb = menuEnabled('image') && el.tagName === 'BUTTON' ? mediaThumbImage(el) : null;
+      if (thumb) return imageInfo(thumb, view);
       const file = menuEnabled('chat') && chatFileInfo(el, view);
       return file && { ...file, source: 'chat', target: el, view };
     }
@@ -225,6 +365,19 @@
     return editors.length === 1 ? editors[0] : null;
   }
 
+  function quoteScopePayload(info) {
+    const absoluteUri = info?.cleanUri;
+    if (absoluteUri) {
+      if (info.isDirectory) return JSON.stringify({ directory: { absoluteUri } });
+      if (Number.isInteger(info.startLine) && Number.isInteger(info.endLine) && info.startLine > 0 && info.endLine >= info.startLine) {
+        return JSON.stringify({ fileLineRange: { absoluteUri, startLine: info.startLine, endLine: info.endLine } });
+      }
+      return JSON.stringify({ file: { absoluteUri } });
+    }
+    if (info?.linkUrl) return JSON.stringify({ link: { url: info.linkUrl } });
+    return null;
+  }
+
   function quoteToComposer(info, expectedEditor) {
     const ed = getQuoteEditor(info);
     const lex = ed?.__lexicalEditor;
@@ -238,8 +391,30 @@
       if (typeof selection?.insertText !== 'function') return;
       const text = root.getTextContent?.();
       const prefix = text && !/\s$/.test(text) ? ' ' : '';
-      selection.insertText(prefix + (info.reference || '@' + info.fullPath));
-      inserted = true;
+      const payload = quoteScopePayload(info);
+      const MentionKlass = lex._nodes?.get?.('contextScopeItemMention')?.klass;
+      let prefixInserted = false;
+      if (payload && typeof MentionKlass?.importJSON === 'function' && typeof selection.insertNodes === 'function') {
+        try {
+          const node = MentionKlass.importJSON({ data: { data: payload } });
+          if (node) {
+            if (prefix) {
+              selection.insertText(prefix);
+              prefixInserted = true;
+            }
+            selection.insertNodes([node]);
+            inserted = true;
+          }
+        } catch {}
+        if (inserted) {
+          try { if (typeof selection.insertText === 'function') selection.insertText(' '); } catch {}
+          return;
+        }
+      }
+      if (!inserted) {
+        selection.insertText((prefixInserted ? '' : prefix) + (info.reference || '@' + info.fullPath));
+        inserted = true;
+      }
     }, { discrete: true });
     if (inserted) ed.focus();
     return inserted;
@@ -413,7 +588,7 @@
           window.location?.href !== page || info.view?.getAttribute('data-cascade-id') !== conversation) return false;
       const fresh = getContextInfo(info.target);
       return fresh?.source === source && fresh.view === info.view && fresh.uri === info.uri && fresh.src === info.src &&
-        fresh.control === info.control && fresh.enabled === info.enabled;
+        fresh.control === info.control && fresh.enabled === info.enabled && fresh.isDirectory === info.isDirectory;
     };
     const button = (parent, label, icon, action, keepOpen = false) => {
       const btn = document.createElement('button');
@@ -449,7 +624,15 @@
     } else if (source === 'plugin') {
       button(menu, ui.fileMenuOpenPlugin || 'Open Plugin Folder', 'folder', () => requestFileAction(info, 'open-plugin'));
       copyPath();
-      button(menu, info.enabled ? ui.fileMenuDisable || 'Disable' : ui.fileMenuEnable || 'Enable', 'toggle', () => info.control.click());
+      const toggleLabel = info.enabled ? ui.fileMenuDisable || 'Disable' : ui.fileMenuEnable || 'Enable';
+      if (typeof info.onToggle === 'function') {
+        // Use the freshly committed host callback; current() already confirmed the same state.
+        button(menu, toggleLabel, 'toggle', () => {
+          const fresh = getContextInfo(info.target);
+          if (typeof fresh?.onToggle !== 'function' || fresh.enabled !== info.enabled) throw Error();
+          fresh.onToggle(!info.enabled);
+        });
+      } else if (info.control) button(menu, toggleLabel, 'toggle', () => info.control.click());
     } else {
       if (source === 'chat') button(menu, ui.fileMenuOpen || 'Open file', 'file', () => requestFileAction(info, 'open'));
       button(menu, ui.fileMenuReveal || 'Show in folder', 'folder', () => requestFileAction(info, 'reveal'));
@@ -1237,7 +1420,8 @@
     if (!view?.isConnected || view.closest(EDIT_EXCLUDE)) return null;
     const id = view.getAttribute('data-cascade-id');
     const raw = id && (state?.trajectorySummaries?.summaries?.[id] || state?.cascadeTrajectorySummaries?.[id]);
-    const s = raw?.summary || raw;
+    // Live Redux summaries keep status on the entry; `summary` is the title string.
+    const s = raw?.summary && typeof raw.summary === 'object' ? raw.summary : raw;
     if (!id || s?.status !== 1 || s.hasActivity || s.notFullyIdle || s.fullyIdle === false ||
         s.hasRunningSubagents || s.trajectoryMetadata?.isBattleModeFork || s.battleModeInfo ||
         view.querySelector(EDIT_RUNNING) || Array.from(view.querySelectorAll('[data-testid="running-items-panel"]'))
@@ -1306,21 +1490,45 @@
     let confirmed = false, original = null, restored = false;
     try {
       const from = resolve();
+      if (!from) return;
+      // When conversationOnly !== true, open the host's diff-preview modal
+      // directly instead of showing a redundant confirm or rolling back files.
+      if (from.handlerMode === 'openPreview') {
+        await from.handler();
+        return;
+      }
       const warning = uiText(getLang()).branchEditConfirm;
-      if (!from || !warning || typeof window.confirm !== 'function' || window.confirm(warning) !== true) return;
+      if (!warning || typeof window.confirm !== 'function' || window.confirm(warning) !== true) return;
       confirmed = true;
       const current = resolve();
       if (req.cancelled || !current || from.id !== current.id || from.ed !== current.ed ||
-          from.handler !== current.handler || from.stepIndex !== current.stepIndex || from.text !== current.text) return;
+          from.handler !== current.handler || from.handlerMode !== current.handlerMode ||
+          from.stepIndex !== current.stepIndex || from.text !== current.text) return;
       original = { id: current.id, text: current.text };
       const revert = current.handler;
-      const result = await revert(current.stepIndex);
+      // Live hosts expose the native revert-button preview action (0 args);
+      // legacy hosts expose revertToIndex(stepIndex).
+      const byState = current.handlerMode === 'revertState';
+      const result = byState ? await revert() : await revert(current.stepIndex);
       if (req.cancelled || !branchEditEnabled()) return;
-      if (result !== undefined && result !== true) throw new Error();
+      if (result === false || (!byState && result !== undefined && result !== true)) {
+        if (byState && row.isConnected) original = null;
+        throw new Error();
+      }
       if (!initialView.isConnected || initialView.getAttribute('data-cascade-id') !== from.id) return;
+      // Let Lexical commit a host-restored editor state before inspecting it.
+      await Promise.resolve();
+      if (req.cancelled || !branchEditEnabled() || !initialView.isConnected ||
+          initialView.getAttribute('data-cascade-id') !== from.id) return;
       const after = editComposer(initialView, editStatus(), from.text);
-      if (!after) throw new Error();
+      if (!after) {
+        if (byState && row.isConnected) original = null;
+        throw new Error();
+      }
       if (after.filled) { restored = true; return; } // Some hosts restore the original text.
+      // If revertState.revert() left the row connected and composer empty, the
+      // host vetoed the revert: do not paste a stale draft or leave a backup.
+      if (byState && row.isConnected) { original = null; throw new Error(); }
       const focused = document.activeElement;
       if ((focused && ![document.body, document.documentElement, btn, after.ed].includes(focused)) ||
           document.hidden || document.hasFocus?.() === false) return;

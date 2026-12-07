@@ -503,6 +503,11 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     assert.ok(items?.compactEnhance?.[0] && items?.compactEnhance?.[1], `${lang} must define compactEnhance`);
     assert.ok(items?.workedForSummary?.[0] && items?.workedForSummary?.[1], `${lang} must define workedForSummary`);
     assert.ok(items?.conversationFork?.[0] && items?.conversationFork?.[1], `${lang} must define conversationFork`);
+    assert.ok(items?.contextMenus?.[0] && items?.contextMenus?.[1], `${lang} must define contextMenus`);
+    for (const ctxKey of ['fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu']) {
+      assert.ok(items?.[ctxKey]?.[0] && items?.[ctxKey]?.[1], `${lang} must keep ${ctxKey} item metadata for toast labels`);
+      assert.ok(api.TEXTS[lang]?.contextMenuPills?.[ctxKey], `${lang} must define contextMenuPills.${ctxKey}`);
+    }
     assert.deepEqual(
       Array.from(items.stepTimelineStyle[2], ([v]) => v),
       ['guide', 'card', 'off'],
@@ -631,7 +636,32 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     '0/4 on',
     'homeRipple must not count when homeLayout is off',
   );
-  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/14 on');
+  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/11 on');
+  for (const ctxKey of ['fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu']) {
+    assert.equal(
+      api.getGroupBadgeInfo('efficiency', { ...ALL_OFF_CONFIG, [ctxKey]: true }, t, false).text,
+      '1/11 on',
+      `single enabled ${ctxKey} counts as 1 composite context menu item`,
+    );
+    const omitted = { ...ALL_OFF_CONFIG };
+    delete omitted[ctxKey];
+    assert.equal(
+      api.getGroupBadgeInfo('efficiency', omitted, t, false).text,
+      '1/11 on',
+      `omitted ${ctxKey} defaults ON and counts as 1 composite item`,
+    );
+  }
+  assert.equal(
+    api.getGroupBadgeInfo('efficiency', {
+      ...ALL_OFF_CONFIG,
+      fileLinkContextMenu: true,
+      imageContextMenu: true,
+      pluginCardContextMenu: true,
+      fileTreeContextMenu: true,
+    }, t, false).text,
+    '1/11 on',
+    'all 4 enabled context menus count as 1 composite item',
+  );
   assert.equal(api.getGroupBadgeInfo('thought', ALL_OFF_CONFIG, t, false).text, '0/2 on');
   assert.equal(api.getGroupBadgeInfo('labs', ALL_OFF_CONFIG, t, false).text, '0');
   for (const lang of ['zh-CN', 'zh-TW', 'yue', 'en', 'ja']) {
@@ -875,7 +905,7 @@ test('all-off owns no resources; the same controller can wake and sleep repeated
     assertIdle();
     assert.equal(dom.observerConstructions(), 0);
     assert.equal(host.hasAttribute('data-ag-cs-rim'), false);
-    for (const singleSwitch of [{ compactChatLayout: true }, { branchEditResend: true }, { windowUnreadBadge: true }, { fileLinkContextMenu: true }, { conversationFork: true }, { glassEffect: true }, { usageStatsEnabled: true }, { quotaAutoRetry: true }, { thoughtTranslate: true },
+    for (const singleSwitch of [{ compactChatLayout: true }, { branchEditResend: true }, { windowUnreadBadge: true }, { fileLinkContextMenu: true }, { imageContextMenu: true }, { pluginCardContextMenu: true }, { fileTreeContextMenu: true }, { conversationFork: true }, { glassEffect: true }, { usageStatsEnabled: true }, { quotaAutoRetry: true }, { thoughtTranslate: true },
       { sidebarPolish: true }, { sidebarEmptyCollapse: true }, { sidebarExtensionsSection: true }]) {
       ctl.refreshConfig(singleSwitch);
       const active = dom.resources();
@@ -917,6 +947,16 @@ test('dormancy classification accounts for every default and config validator', 
   assert.equal(disabled(previousConfig), true, 'previous configs lacking the opt-in sidebar keys stay dormant');
   assert.equal(disabled({ ...ALL_OFF_CONFIG, receivePrerelease: false, thoughtTranslate: true }), false, 'thoughtTranslate wakes runtime without receivePrerelease');
   assert.equal(disabled({ ...ALL_OFF_CONFIG, conversationFork: false, glassEffect: false, sidebarGlassOpacity: 40 }), true, 'non-default sidebarGlassOpacity stays dormant when glassEffect is off');
+  assert.equal(cdp.DEFAULT_CONFIG.fileLinkContextMenu, true);
+  assert.equal(cdp.DEFAULT_CONFIG.imageContextMenu, true);
+  assert.equal(cdp.DEFAULT_CONFIG.pluginCardContextMenu, true);
+  assert.equal(cdp.DEFAULT_CONFIG.fileTreeContextMenu, true);
+  for (const ctxKey of ['fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu']) {
+    const omitted = { ...ALL_OFF_CONFIG };
+    delete omitted[ctxKey];
+    assert.equal(disabled(omitted), false, `omitted ${ctxKey} defaults ON and wakes runtime`);
+    assert.equal(disabled({ ...ALL_OFF_CONFIG, [ctxKey]: true }), false, `${ctxKey}=true wakes runtime`);
+  }
   assert.equal(
     disabled({ ...ALL_OFF_CONFIG, usageStatsEnabled: false, inlineStats: true, ringMode: 'quota', turnBadges: true, hudTopBar: true, hudBottomBar: true, hudRimProgress: true }),
     true,
