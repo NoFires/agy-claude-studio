@@ -483,6 +483,8 @@
     fileMenuOpened: ['已打开文件', '已開啟檔案', '已打開檔案', 'File opened', 'ファイルを開きました'],
     fileMenuRevealed: ['已在文件夹中显示', '已在資料夾中顯示', '已在資料夾中顯示', 'Shown in folder', 'フォルダに表示しました'],
     fileMenuActionFailed: ['操作失败', '操作失敗', '操作失敗', 'File action failed', '操作に失敗しました'],
+    fileMenuPathNotAllowed: ['该操作仅支持工作区内路径', '此操作僅支援工作區內路徑', '呢個操作只支援工作區內路徑', 'Only workspace paths are allowed for this action', 'この操作はワークスペース内のパスのみ対応しています'],
+    fileMenuPathNotFound: ['文件或文件夹不存在', '檔案或資料夾不存在', '檔案或資料夾唔存在', 'File or folder not found', 'ファイルまたはフォルダが見つかりません'],
     fileMenuActionUnavailable: ['文件操作暂不可用', '檔案操作暫不可用', '檔案操作暫不可用', 'File action unavailable', 'ファイル操作を利用できません'],
     fileMenuCopyFailed: ['复制失败', '複製失敗', '複製失敗', 'Could not copy the path', 'パスをコピーできませんでした'],
     fileMenuCopied: ['已复制完整路径', '已複製完整路徑', '已複製完整路徑', 'Full path copied', 'フルパスをコピーしました'],

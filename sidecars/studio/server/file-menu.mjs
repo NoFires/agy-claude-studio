@@ -98,6 +98,41 @@ function authorizedNode(roots, filename, { plugin = false } = {}) {
   return null;
 }
 
+function validateLocalNode(filename, platform = process.platform) {
+  try {
+    if (platform === 'win32') {
+      const root = path.win32.parse(filename).root;
+      if (!/^[A-Za-z]:\\$/.test(root) || !lstatSync(root).isDirectory()) return { node: null, reason: 'not-found' };
+      let current = root;
+      for (const part of filename.slice(root.length).split('\\').filter(Boolean)) {
+        current = path.win32.join(current, part);
+        if (lstatSync(current).isSymbolicLink()) return { node: null, reason: 'invalid-path' };
+      }
+      const canonical = realpathSync.native(current);
+      const st = statSync(canonical);
+      if (!st.isFile() && !st.isDirectory()) return { node: null, reason: 'invalid-path' };
+      return { node: { canonical, directory: st.isDirectory() } };
+    }
+    // Walk every ancestor component before canonicalization so symlinked parent directories cannot escape.
+    // On macOS, permit only standard root OS symlinks (/tmp, /var, /etc -> /private/...).
+    const parts = filename.split('/').filter(Boolean);
+    let current = '/';
+    for (let i = 0; i < parts.length; i += 1) {
+      current = current === '/' ? '/' + parts[i] : current + '/' + parts[i];
+      if (lstatSync(current).isSymbolicLink()) {
+        const isDarwinRootAlias = platform === 'darwin' && i === 0 && (parts[0] === 'tmp' || parts[0] === 'var' || parts[0] === 'etc');
+        if (!isDarwinRootAlias) return { node: null, reason: 'invalid-path' };
+      }
+    }
+    const canonical = realpathSync.native(current);
+    const st = statSync(canonical);
+    if (!st.isFile() && !st.isDirectory()) return { node: null, reason: 'invalid-path' };
+    return { node: { canonical, directory: st.isDirectory() } };
+  } catch (err) {
+    return { node: null, reason: err?.code === 'ENOENT' || err?.code === 'ENOTDIR' ? 'not-found' : 'invalid-path' };
+  }
+}
+
 function menuChildEnv(env, platform) {
   // A tool needs GUI/session and user-directory settings, not the MCP host's
   // provider keys, credentials or language/loader startup overrides.
@@ -135,12 +170,13 @@ function copyWindowsFile(uri, env, run = execFile) {
 
 async function performFileMenuAction(data, {
   platform = process.platform, env = process.env, fetchFn = globalThis.fetch,
-  conversationId = '', allowedRoots, fallbackWorkspaceUris = null,
+  conversationId = '', allowedRoots, fallbackWorkspaceUris = null, allowExternalChatActions = false,
   pluginsRoot = path.join(homedir(), '.gemini', 'config', 'plugins'),
   appDataDir = path.join(homedir(), '.gemini', 'antigravity'), executable = isExecutable,
   config = () => cdp.readConfig(), stillCurrent = hostEnabled, nativeAction = cdp.openLocalFileActionAsync,
   launch = spawnDetachedSafe, clipboard = copyWindowsFile,
 } = {}) {
+  const explicitSource = data?.source;
   const { mode, uri, source = 'chat', toolId } = data || {};
   const key = feature.get(source);
   const enabled = () => Boolean(key && config()?.[key] !== false);
@@ -150,37 +186,51 @@ async function performFileMenuAction(data, {
   if (mode === 'copy-file' && platform !== 'win32') return fail('unsupported-platform');
   const target = parseMenuUri(uri, platform);
   if (!target) return fail('invalid-path');
-  let roots;
-  if (source === 'plugin') roots = [pluginsRoot];
-  else if (allowedRoots) roots = allowedRoots; // transport never accepts test/host options from the payload
-  else {
-    roots = (await collectKnownWorkspaceAllowlist({ env, fetchFn, rootsOnly: true, conversationId })).dirs;
-    // MCP host processes may lack ANTIGRAVITY_CSRF_TOKEN for direct LS RPCs; fall back
-    // to host-verified workspace URIs read from the originating Antigravity document.
-    if (roots.size === 0 && typeof fallbackWorkspaceUris === 'function') {
-      let uris = null;
-      try { uris = await fallbackWorkspaceUris(); } catch {}
-      if (Array.isArray(uris)) {
-        for (const raw of uris.slice(0, 64)) {
-          const parsed = typeof raw === 'string' && !raw.includes('#') ? parseMenuUri(raw, platform) : null;
-          if (!parsed) continue;
-          try {
-            if (!lstatSync(parsed.filename).isDirectory()) continue;
-            const real = realpathSync.native(parsed.filename);
-            roots.add(platform === 'win32' ? real.toLowerCase() : real);
-          } catch {}
+  const externalChatAllowed = Boolean(
+    allowExternalChatActions && !allowedRoots && explicitSource === 'chat' &&
+    (mode === 'reveal' || mode === 'open' || mode === 'copy-file')
+  );
+  let roots = null;
+  if (!externalChatAllowed) {
+    if (source === 'plugin') roots = [pluginsRoot];
+    else if (allowedRoots) roots = allowedRoots; // transport never accepts test/host options from the payload
+    else {
+      roots = (await collectKnownWorkspaceAllowlist({ env, fetchFn, rootsOnly: true, conversationId })).dirs;
+      // MCP host processes may lack ANTIGRAVITY_CSRF_TOKEN for direct LS RPCs; fall back
+      // to host-verified workspace URIs read from the originating Antigravity document.
+      if (roots.size === 0 && typeof fallbackWorkspaceUris === 'function') {
+        let uris = null;
+        try { uris = await fallbackWorkspaceUris(); } catch {}
+        if (Array.isArray(uris)) {
+          for (const raw of uris.slice(0, 64)) {
+            const parsed = typeof raw === 'string' && !raw.includes('#') ? parseMenuUri(raw, platform) : null;
+            if (!parsed) continue;
+            try {
+              if (!lstatSync(parsed.filename).isDirectory()) continue;
+              const real = realpathSync.native(parsed.filename);
+              roots.add(platform === 'win32' ? real.toLowerCase() : real);
+            } catch {}
+          }
         }
       }
-    }
-    if (/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(conversationId)) {
-      const artifactDir = authorizedNode([appDataDir], path.join(appDataDir, 'brain', conversationId));
-      if (artifactDir?.directory) roots.add(artifactDir.canonical);
+      if (/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(conversationId)) {
+        const artifactDir = authorizedNode([appDataDir], path.join(appDataDir, 'brain', conversationId));
+        if (artifactDir?.directory) roots.add(artifactDir.canonical);
+      }
     }
   }
 
   if (!await stillCurrent() || !enabled()) return fail('disabled');
-  const node = authorizedNode(roots, target.filename, { plugin: source === 'plugin' });
-  if (!node) return fail('path-not-allowed');
+  let node = null;
+  let denyReason = 'path-not-allowed';
+  if (externalChatAllowed) {
+    const validated = validateLocalNode(target.filename, platform);
+    node = validated.node;
+    if (validated.reason) denyReason = validated.reason;
+  } else {
+    node = authorizedNode(roots, target.filename, { plugin: source === 'plugin' });
+  }
+  if (!node) return fail(denyReason);
   const { canonical, directory } = node;
   const localUri = pathToFileURL(canonical).href;
   const childEnv = menuChildEnv(env, platform);

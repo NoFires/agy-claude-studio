@@ -252,20 +252,30 @@
     return trajObj;
   }
 
+  const FORBIDDEN_MODEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+  function safeModelKey(name) {
+    const s = String(name || '').trim();
+    return s && !FORBIDDEN_MODEL_KEYS.has(s) ? s : 'unknown';
+  }
+
   function cleanModelName(val, stepMeta, gmEntry) {
     const directDisplay = String(val?.modelDisplayName || '').trim();
-    if (directDisplay) return directDisplay;
+    if (directDisplay) return safeModelKey(directDisplay);
     const infoDisplay = String(stepMeta?.modelInfo?.displayName || '').trim();
     const gmPlanName = String(gmEntry?.plannerConfig?.modelName || '').trim();
     if (infoDisplay && gmPlanName) {
       const infoLooksSlug = /^[a-z0-9._-]+$/.test(infoDisplay);
       const gmLooksPretty = /[A-Z\s]/.test(gmPlanName);
-      if (infoLooksSlug && gmLooksPretty) return gmPlanName;
+      if (infoLooksSlug && gmLooksPretty) return safeModelKey(gmPlanName);
     }
-    if (infoDisplay) return infoDisplay;
-    if (gmPlanName) return gmPlanName;
+    if (infoDisplay) return safeModelKey(infoDisplay);
+    if (gmPlanName) return safeModelKey(gmPlanName);
     const respModel = String(val?.responseModel || stepMeta?.modelInfo?.modelName || '').trim();
-    if (respModel) return respModel;
+    if (respModel) return safeModelKey(respModel);
+    if (typeof val?.model === 'string' && val.model.trim() && Number.isNaN(Number(val.model))) {
+      return safeModelKey(val.model.trim());
+    }
     const modelNum = Number(val?.model || stepMeta?.generatorModel || stepMeta?.requestedModel?.choice?.value || 0);
     if (modelNum) return 'Model #' + modelNum;
     return 'unknown';
@@ -300,11 +310,15 @@
         if (!gmByStepIdx.has(sIndices[k])) gmByStepIdx.set(sIndices[k], gmList[i]);
       }
     }
-    const fallbackMs =
-      tsToMs(summaryObj?.lastModifiedTime) ||
-      tsToMs(summaryObj?.createdTime) ||
-      tsToMs(t?.metadata?.createdAt) ||
-      0;
+    const createdMs = tsToMs(summaryObj?.createdTime) || tsToMs(t?.metadata?.createdAt) || 0;
+    const lastMs = tsToMs(summaryObj?.lastModifiedTime) || 0;
+    const fallbackMs = lastMs || createdMs || 0;
+    const canInterpolateGm =
+      steps.length === 0 &&
+      gmList.length > 1 &&
+      createdMs > 0 &&
+      lastMs > createdMs &&
+      lastMs - createdMs <= 365 * 86400000;
 
     const days = {}; // YYYY-MM-DD -> { calls, input, output, cacheRead, cacheWrite, total, hours: number[24], models: { [id]: { input, output, cacheRead, cacheWrite, total, calls } } }
     let calls = 0;
@@ -348,10 +362,11 @@
       day.total += total;
       day.hours[hour] = (day.hours[hour] || 0) + 1;
 
-      let mod = day.models[modelId];
+      const safeModId = safeModelKey(modelId);
+      let mod = Object.prototype.hasOwnProperty.call(day.models, safeModId) ? day.models[safeModId] : null;
       if (!mod) {
         mod = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, calls: 0 };
-        day.models[modelId] = mod;
+        day.models[safeModId] = mod;
       }
       mod.input += input;
       mod.output += output;
@@ -364,7 +379,7 @@
     let gmWithUsageCount = 0;
     let gmWithoutStepIndicesCount = 0;
     for (let i = 0; i < gmList.length; i++) {
-      const val = gmList[i]?.metadata?.value;
+      const val = gmList[i]?.metadata?.value || gmList[i]?.chatModel;
       if (!val) continue;
       const u = hasUsageTokens(val.usage) ? val.usage : val.retryInfos?.[val.retryInfos.length - 1]?.usage || val.usage;
       if (!u) continue;
@@ -385,7 +400,11 @@
           break;
         }
       }
-      if (!ts) ts = fallbackMs;
+      if (!ts) {
+        ts = canInterpolateGm
+          ? Math.round(createdMs + ((lastMs - createdMs) * i) / (gmList.length - 1))
+          : fallbackMs;
+      }
       addUsageSample(u, ts, cleanModelName(val, null, gmList[i]));
     }
 

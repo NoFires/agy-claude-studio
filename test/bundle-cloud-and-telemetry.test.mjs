@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import cdp from '../src/cdp.js';
 import usageCore from '../src/usage-core.js';
 import i18nLocales from '../src/i18n-locales.js';
@@ -1210,7 +1212,7 @@ test('stale async fetchActiveConvo response is discarded when reused composer ca
 // Isolated renderer factory tests: real runtime parts, deterministic host/service doubles.
 const rollupKey = 'agClaudeStyle.trajRollup.v1';
 
-function rendererHarness({ svc, summaries = {}, states = {}, usage = {}, home = null, dom, storage }) {
+function rendererHarness({ svc, summaries = {}, states = {}, usage = {}, home = null, dom, storage, win = null }) {
   let now = Date.UTC(2026, 11, 6, 12, 30);
   const store = { getState: () => ({ trajectorySummaries: { summaries } }) };
   const ctx = { peek: (id) => states[id] && { getState: () => states[id] }, getAgentStates: () => new Map() };
@@ -1220,6 +1222,7 @@ function rendererHarness({ svc, summaries = {}, states = {}, usage = {}, home = 
   const origQsa = typeof document.querySelectorAll === 'function' ? document.querySelectorAll.bind(document) : null;
   document.querySelectorAll = (sel) => sel.includes(',') ? [anchor] : (origQsa ? origQsa(sel) : []);
   const sandbox = { document, structuredClone, localStorage: storage || { getItem() {}, setItem() {} },
+    ...(win ? { window: win } : {}),
     Date: class extends Date { static now() { return now; } } };
   const runtime = {
     cfg: { homeLayout: 'studio' }, setTimeout, clearTimeout, snapshotWaiters: new Set(), scheduleSync() {},
@@ -2084,4 +2087,280 @@ test('overlapping full trajectory reads share only within a host service and rel
   assert.equal(first, 1); assert.equal(second, 1);
   await read(hooks);
   assert.equal(first, 2);
+});
+
+test('usage-core parses Connect-JSON chatModel metadata and interpolates multi-day timestamps', () => {
+  const c0 = Date.UTC(2026, 11, 5, 10, 0, 0);
+  const c1 = Date.UTC(2026, 11, 6, 10, 0, 0);
+  const rec = usageCore.analyzeTrajectoryForUsage(
+    {
+      trajectory: {
+        cascadeId: 'arch-1',
+        steps: [],
+        generatorMetadata: [
+          {
+            chatModel: {
+              model: 'MODEL_PLACEHOLDER_M417',
+              modelDisplayName: 'Gemini 4 Argon (High)',
+              usage: { inputTokens: '1000', outputTokens: '200', cacheReadTokens: '3000', cacheWriteTokens: '0' },
+            },
+          },
+          {
+            chatModel: {
+              model: 'MODEL_PLACEHOLDER_M417',
+              modelDisplayName: 'Gemini 4 Argon (High)',
+              usage: { inputTokens: '2000', outputTokens: '400', cacheReadTokens: '6000', cacheWriteTokens: '0' },
+            },
+          },
+        ],
+      },
+    },
+    { createdTime: new Date(c0).toISOString(), lastModifiedTime: new Date(c1).toISOString(), stepCount: 12000 },
+    'arch-1'
+  );
+  assert.equal(rec.calls, 2);
+  const dayKeys = Object.keys(rec.days).sort();
+  assert.equal(dayKeys.length, 2, 'multi-day metadata-only conversation distributes across createdTime..lastModifiedTime');
+  const total = Object.values(rec.days).reduce((acc, d) => acc + d.total, 0);
+  assert.equal(total, 12600);
+  assert.ok(rec.days[dayKeys[0]].models['Gemini 4 Argon (High)']);
+
+  // Prototype-polluting model names normalize to 'unknown' safely
+  const protoRec = usageCore.analyzeTrajectoryForUsage(
+    {
+      trajectory: {
+        cascadeId: 'proto-1',
+        steps: [],
+        generatorMetadata: [
+          { chatModel: { modelDisplayName: '__proto__', usage: { inputTokens: '10', outputTokens: '5' } } },
+          { chatModel: { modelDisplayName: 'constructor', usage: { inputTokens: '20', outputTokens: '5' } } },
+        ],
+      },
+    },
+    { lastModifiedTime: new Date(c1).toISOString(), stepCount: 2 },
+    'proto-1'
+  );
+  const protoDay = Object.values(protoRec.days)[0];
+  assert.equal(protoDay.models.unknown.total, 40);
+  assert.equal(({}).total, undefined);
+});
+
+test('persistent usage-cache.json merges deltas safely across restarts and listLocalConversationFiles never opens db contents', async (t) => {
+  const tmpRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-usage-cache-')));
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+  const cacheFile = path.join(tmpRoot, 'usage-cache.json');
+  const convDir = path.join(tmpRoot, 'conversations');
+  fs.mkdirSync(convDir, { recursive: true });
+
+  const idA = '05da112f-21dc-4106-93a9-9972d604825c';
+  const idB = '30ce55a6-03ff-42be-9dde-6fc1c92bd78a';
+  // Write non-SQLite garbage bytes to verify listLocalConversationFiles ONLY reads directory metadata.
+  fs.writeFileSync(path.join(convDir, idA + '.db'), 'not-a-sqlite-file');
+  fs.writeFileSync(path.join(convDir, idB + '.pb'), 'not-a-protobuf');
+  fs.writeFileSync(path.join(convDir, 'ignore-me.txt'), 'x');
+  fs.writeFileSync(path.join(convDir, idA + '.db-wal'), 'wal');
+
+  const files = cdp.listLocalConversationFiles(convDir);
+  assert.deepEqual(files.map((f) => f.id).sort(), [idA, idB]);
+  assert.ok(files.every((f) => f.mtimeSec > 0 && f.size > 0));
+
+  const recA = {
+    cascadeId: idA,
+    stepCount: 17790,
+    summaryStepCount: 17790,
+    lastModifiedSec: 1796500000,
+    subagent: false,
+    calls: 5648,
+    homeVersion: '17790|1796500000|1|false',
+    days: {
+      '2026-12-06': {
+        calls: 5648, input: 1000, output: 200, cacheRead: 5000, cacheWrite: 0, total: 6200,
+        hours: Array.from({ length: 24 }, (_, h) => (h === 10 ? 5648 : 0)),
+        models: { 'Gemini 4 Argon (High)': { input: 1000, output: 200, cacheRead: 5000, cacheWrite: 0, total: 6200, calls: 5648 } },
+      },
+    },
+  };
+  await cdp.mergeAndSaveUsageCache({
+    upsert: { [idA]: recA, __proto__: { polluted: true } },
+  }, cacheFile);
+
+  // Deleted flag patch applies only to existing keys and preserves counts; non-existent key is not resurrected.
+  await cdp.mergeAndSaveUsageCache({
+    deletedFlags: { [idA]: true, [idB]: true },
+  }, cacheFile);
+
+  // Stale upsert (fewer calls / older lastModifiedSec) cannot downgrade newer disk record
+  await cdp.mergeAndSaveUsageCache({
+    upsert: { [idA]: { ...recA, calls: 5, lastModifiedSec: 1796400000 } },
+  }, cacheFile);
+
+  const loaded = cdp.readUsageCache(cacheFile);
+  assert.deepEqual(Object.keys(loaded), [idA]);
+  assert.equal(loaded[idA].deleted, true);
+  assert.equal(loaded[idA].calls, 5648);
+  assert.equal(({}).polluted, undefined);
+
+  // Active (non-deleted) record with calls cannot be erased by stale removed[]
+  await cdp.mergeAndSaveUsageCache({ deletedFlags: { [idA]: false } }, cacheFile);
+  await cdp.mergeAndSaveUsageCache({ removed: [idA] }, cacheFile);
+  assert.equal(cdp.readUsageCache(cacheFile)[idA]?.calls, 5648);
+
+  // Removing a deleted record records a tombstone so a stale upsert cannot resurrect it
+  await cdp.mergeAndSaveUsageCache({ deletedFlags: { [idA]: true } }, cacheFile);
+  await cdp.mergeAndSaveUsageCache({ removed: [idA] }, cacheFile);
+  assert.equal(Object.hasOwn(cdp.readUsageCache(cacheFile), idA), false);
+  await cdp.mergeAndSaveUsageCache({ upsert: { [idA]: { ...recA, calls: 5 } } }, cacheFile);
+  assert.equal(Object.hasOwn(cdp.readUsageCache(cacheFile), idA), false, 'stale upsert must not resurrect tombstoned record');
+  // Genuinely newer timestamp clears tombstone and saves
+  await cdp.mergeAndSaveUsageCache({ upsert: { [idA]: { ...recA, lastModifiedSec: recA.lastModifiedSec + 10 } } }, cacheFile);
+  assert.equal(cdp.readUsageCache(cacheFile)[idA]?.calls, 5648);
+
+  // Corrupt JSON on disk fails merge strictly without overwriting existing file contents
+  const corruptFile = path.join(tmpRoot, 'corrupt-usage-cache.json');
+  fs.writeFileSync(corruptFile, '{corrupt', 'utf8');
+  await assert.rejects(() => cdp.mergeAndSaveUsageCache({ upsert: { [idA]: recA } }, corruptFile));
+  assert.equal(fs.readFileSync(corruptFile, 'utf8'), '{corrupt', 'failed read must never overwrite disk cache');
+
+  // Binding roundtrip over trusted CDP context (and rejection of arbitrary non-host route)
+  const baseUrl = 'https://127.0.0.1:4123/';
+  let frameUrl = baseUrl;
+  const events = new Map();
+  const evals = [];
+  const session = {
+    on: (name, cb) => events.set(name, cb),
+    send: async (method, params) => {
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', loaderId: 'L1', url: frameUrl } } };
+      evals.push(params.expression);
+      return {};
+    },
+  };
+  const trustedSource = cdp.trackBindingSource(session, { type: 'page', url: baseUrl, title: 'Antigravity', webSocketDebuggerUrl: 'fixture' });
+  events.get('Runtime.executionContextCreated')({ context: { id: 3, uniqueId: 'u-3', auxData: { isDefault: true, frameId: 'main' } } });
+
+  await cdp.handleUsageCacheBinding({
+    msg: { action: 'usageCacheLoad', requestId: 'req-load-1' },
+    session, executionContextId: 3, trustedSource, enabled: () => true,
+    usageCacheFile: cacheFile, conversationsDir: convDir,
+  });
+  await cdp.handleUsageCacheBinding({
+    msg: { action: 'listLocalConversations', requestId: 'req-list-1' },
+    session, executionContextId: 3, trustedSource, enabled: () => true,
+    usageCacheFile: cacheFile, conversationsDir: convDir,
+  });
+  frameUrl = 'https://127.0.0.1:4123/preview/untrusted';
+  await cdp.handleUsageCacheBinding({
+    msg: { action: 'usageCacheLoad', requestId: 'req-blocked' },
+    session, executionContextId: 3, trustedSource, enabled: () => true,
+    usageCacheFile: cacheFile, conversationsDir: convDir,
+  });
+  assert.equal(evals.length, 2);
+  assert.match(evals[0], /onUsageCacheResult/);
+  assert.match(evals[0], new RegExp(idA));
+  assert.match(evals[1], new RegExp(idB));
+});
+
+test('renderer hydrates from persistent usage-cache.json across port changes and syncs orphan/large db via light metadata RPC', async () => {
+  const orphanId = '30ce55a6-03ff-42be-9dde-6fc1c92bd78a';
+  const persistedId = '05da112f-21dc-4106-93a9-9972d604825c';
+  const disk = {
+    [persistedId]: {
+      cascadeId: persistedId,
+      stepCount: 50,
+      summaryStepCount: 50,
+      lastModifiedSec: 1796550000,
+      subagent: false,
+      calls: 10,
+      homeVersion: '50|1796550000|1|false',
+      days: {
+        '2026-12-06': {
+          calls: 10, input: 500, output: 100, cacheRead: 1000, cacheWrite: 0, total: 1600,
+          hours: Array.from({ length: 24 }, (_, h) => (h === 12 ? 10 : 0)),
+          models: { 'Gemini 4': { input: 500, output: 100, cacheRead: 1000, cacheWrite: 0, total: 1600, calls: 10 } },
+        },
+      },
+    },
+  };
+  const savedPayloads = [];
+  const lightCalls = [];
+  const fullCalls = [];
+  const svc = {
+    async getCascadeTrajectory({ cascadeId }) {
+      fullCalls.push(cascadeId);
+      throw new Error('must not call full getCascadeTrajectory on orphan/large db');
+    },
+    async getCascadeTrajectoryGeneratorMetadata({ cascadeId, pageToken }) {
+      lightCalls.push([cascadeId, pageToken || '']);
+      if (!pageToken) {
+        return {
+          generatorMetadata: [
+            {
+              chatModel: {
+                modelDisplayName: 'Gemini 4 Argon (High)',
+                usage: { inputTokens: '4000', outputTokens: '500', cacheReadTokens: '10000', cacheWriteTokens: '0' },
+              },
+            },
+          ],
+          nextPageToken: 'p2',
+        };
+      }
+      return {
+        generatorMetadata: [
+          {
+            chatModel: {
+              modelDisplayName: 'Gemini 4 Argon (High)',
+              usage: { inputTokens: '2000', outputTokens: '300', cacheReadTokens: '5000', cacheWriteTokens: '0' },
+            },
+          },
+        ],
+      };
+    },
+  };
+  const { sandbox, body } = createPassiveQuotaSandbox({});
+  const { document, localStorage: storage } = sandbox;
+  const visibility = new EventTarget();
+  document.addEventListener = visibility.addEventListener.bind(visibility);
+  document.removeEventListener = visibility.removeEventListener.bind(visibility);
+  const home = body.appendChild(document.createElement('div'));
+  home.className = 'agy-home';
+  home.appendChild(document.createElement('div')).setAttribute('data-testid', 'home-greeting');
+  const usage = {
+    ...usageCore,
+    aggregateUsageRollup: (...args) => usageCore.aggregateUsageRollup(...args, new Date(Date.UTC(2026, 11, 6, 12, 30))),
+  };
+  let runtimeRef = null;
+  const mockWin = {
+    __agClaudeStudioSetting: (raw) => {
+      const msg = JSON.parse(raw);
+      queueMicrotask(() => {
+        if (msg.action === 'usageCacheLoad') {
+          runtimeRef?.onUsageCacheResult({ requestId: msg.requestId, action: 'load', ok: true, records: disk });
+        } else if (msg.action === 'listLocalConversations') {
+          runtimeRef?.onUsageCacheResult({
+            requestId: msg.requestId, action: 'listLocal', ok: true,
+            files: [{ id: orphanId, mtimeSec: 1796560000, size: 324 * 1024 * 1024 }],
+          });
+        } else if (msg.action === 'usageCacheSave') {
+          savedPayloads.push(msg);
+          runtimeRef?.onUsageCacheResult({ requestId: msg.requestId, action: 'save', ok: true, count: Object.keys(msg.upsert || {}).length });
+        }
+      });
+    },
+  };
+  const { runtime } = rendererHarness({ svc, summaries: {}, storage, usage, dom: document, win: mockWin });
+  runtime.cfg.binding = '__agClaudeStudioSetting';
+  runtimeRef = runtime;
+  // Fresh port: localStorage is empty, but usage-cache.json hydrates persistedId and discovers orphanId!
+  runtime.syncGreeting(true);
+  await waitForHistory(() => runtime.usageRecords.has(persistedId));
+  const btn = () => runtime.panelEl?.querySelector('.ag-cs-home-history-sync');
+  await waitForHistory(() => btn()?.textContent === 'Sync history (1)');
+  assert.deepEqual(fullCalls, [], 'passive Home refresh never reads orphan local db');
+
+  // Manual click syncs orphanId via paginated light metadata RPC and persists delta via usageCacheSave!
+  btn().dispatch('click');
+  await waitForHistory(() => runtime.usageRecords.has(orphanId) && savedPayloads.some((p) => p.upsert?.[orphanId]));
+  assert.deepEqual(lightCalls, [[orphanId, ''], [orphanId, 'p2']]);
+  assert.deepEqual(fullCalls, []);
+  assert.equal(runtime.usageRecords.get(orphanId).calls, 2);
+  assert.equal(runtime.usageRecords.get(orphanId).orphanLocal, true);
 });
