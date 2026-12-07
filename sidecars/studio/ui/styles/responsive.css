@@ -81,6 +81,14 @@
     :root[data-sidebar-compact] #panel-settings .section-title {
       font-size: 14px;
     }
+    :root[data-sidebar-compact] .setting-cluster {
+      margin: 6px -3px;
+      padding: 1px 8px 5px;
+    }
+    :root[data-sidebar-compact] button.cluster-summary-btn {
+      min-height: 25px;
+      padding: 3px 7px;
+    }
     :root[data-sidebar-compact] .header-card {
       padding: 0;
       margin-bottom: 2px;

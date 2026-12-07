@@ -131,6 +131,9 @@
       } catch { cleared = false; }
       collapsedGroups.clear();
       for (const id of defaultCollapsedSettingsIds()) collapsedGroups.add(id);
+      if (typeof expandedClusters !== 'undefined') expandedClusters.clear();
+      if (typeof compactDraftDirty !== 'undefined') compactDraftDirty = false;
+      if (typeof compactDraftValue !== 'undefined') compactDraftValue = null;
       setActiveTab('chat', { persist: false });
       return cleared;
     }

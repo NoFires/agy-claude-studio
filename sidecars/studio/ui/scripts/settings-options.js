@@ -105,7 +105,6 @@
           Boolean(cfg.sidebarRestyle),
           cfg.sidebarPolish === true,
           cfg.sidebarEmptyCollapse === true,
-          cfg.sidebarExtensionsSection === true,
           Boolean(cfg.composerRestyle) && cfg.placeholderStyle !== 'host',
           cfg.logoInk !== 'host',
           Boolean(cfg.periodicSelector),
@@ -132,7 +131,6 @@
           cfg.toolbarPluginPin !== false,
           isAnyContextMenuOn(cfg),
           cfg.compactChatLayout === true,
-          cfg.branchEditResend === true,
           cfg.windowUnreadBadge === true,
           cfg.conversationFork !== false,
           cfg.quotaAutoRetry !== false,
@@ -166,6 +164,7 @@
 
     let lastFormRenderKey = '';
     let compactDraftDirty = false;
+    let compactDraftValue = null;
     let sidebarGlassDragging = false;
     let sidebarGlassDraftOpacity = null;
     let i18nPacksExpanded = false;
