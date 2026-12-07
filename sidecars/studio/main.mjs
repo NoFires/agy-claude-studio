@@ -89,6 +89,7 @@ function registerStudioApis(app, ResponseClass = globalThis.Response) {
     getLiveTasksApi({
       conversationId: String(data?.conversationId || '').trim(),
       unbound: Boolean(data?.unbound),
+      fresh: Boolean(data?.fresh),
     })
   );
   api('/api/side-question/open', async (data) => openSideQuestionInHost(data));

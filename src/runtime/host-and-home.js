@@ -87,6 +87,53 @@
     return false;
   }
 
+  function isSummaryEntryRunning(sum) {
+    const status = sum?.status;
+    return (
+      status === 2 ||
+      /^(?:(?:CASCADE_(?:RUN_)?STATUS|RUN_STATE)_)?RUNNING$/i.test(status) ||
+      Boolean(sum?.notFullyIdle) ||
+      sum?.fullyIdle === false ||
+      sum?.hasRunningSubagents === true ||
+      sum?.hasActiveChildren === true
+    );
+  }
+
+  const studioActivity = { store: null, primary: null, fallback: null, initialized: false, runningKey: '' };
+
+  function observeStudioActivitySummaries() {
+    if (!cachedStore || runtime.destroyed || typeof runtime.notifyStudioIframesActivityHint !== 'function') return;
+    try {
+      const state = cachedStore.getState();
+      const primary = state?.trajectorySummaries?.summaries;
+      const fallback = state?.cascadeTrajectorySummaries;
+      if (studioActivity.primary === primary && studioActivity.fallback === fallback && studioActivity.store === cachedStore) return;
+      const unwrap = (entry) => entry?.summary && typeof entry.summary === 'object' ? entry.summary : entry;
+      const runningIds = [];
+      const seen = new Set();
+      const check = (id, entry) => {
+        if (!id || seen.has(id)) return;
+        seen.add(id);
+        const sum = unwrap(entry);
+        if (sum && isSummaryEntryRunning(sum)) runningIds.push(id);
+      };
+      if (primary) for (const id of Object.keys(primary)) check(id, primary[id]);
+      if (fallback) for (const id of Object.keys(fallback)) check(id, fallback[id]);
+      runningIds.sort();
+      const nextKey = runningIds.join(',');
+      const prevInitialized = studioActivity.initialized && studioActivity.store === cachedStore;
+      const prevKey = studioActivity.runningKey;
+      Object.assign(studioActivity, { store: cachedStore, primary, fallback, initialized: true, runningKey: nextKey });
+      if (prevInitialized && nextKey !== prevKey) {
+        runtime.notifyStudioIframesActivityHint({ running: runningIds.length > 0, reason: 'summary' });
+      }
+    } catch {
+      studioActivity.store = null;
+      studioActivity.initialized = false;
+      studioActivity.runningKey = '';
+    }
+  }
+
   function observeUnreadSummaries() {
     if (!unread || !cachedStore || runtime.destroyed) return;
     try {
@@ -114,9 +161,7 @@
         if (sideQuestionIds.has(id) || sum?.isSideQuestion ||
             sum?.trajectoryMetadata?.subagentSpec || sum?.trajectoryMetadata?.parentConversationId) return;
         const status = sum?.status;
-        if (status === 2 || /^(?:(?:CASCADE_(?:RUN_)?STATUS|RUN_STATE)_)?RUNNING$/i.test(status) ||
-            sum?.notFullyIdle || sum?.fullyIdle === false ||
-            sum?.hasRunningSubagents === true || sum?.hasActiveChildren === true) {
+        if (isSummaryEntryRunning(sum)) {
           running.set(id, source);
         } else if (previous?.get(id) === source &&
           (status === 1 || /^(?:(?:CASCADE_(?:RUN_)?STATUS|RUN_STATE)_)?(?:IDLE|COMPLETED)$/i.test(status))) {
@@ -154,9 +199,12 @@
   }
 
   function pollUnreadStore() {
-    if (!unread) return;
-    if (!cachedStore) ensureHooks(true);
-    else if (!storeUnsub) observeUnreadSummaries();
+    if (!cachedStore) {
+      if (unread || typeof runtime.notifyStudioIframesActivityHint === 'function') ensureHooks(true);
+      return;
+    }
+    if (unread && !storeUnsub) observeUnreadSummaries();
+    if (!storeUnsub) observeStudioActivitySummaries();
   }
 
   function sameCascadeId(a, b) {
@@ -244,11 +292,13 @@
       }
       cachedStore = chosenStore;
       observeUnreadSummaries();
+      observeStudioActivitySummaries();
     }
     if (cachedStore && !storeUnsub && typeof cachedStore.subscribe === 'function') {
       storeUnsub = cachedStore.subscribe(() => {
         // Capture the edge and focus state now; a fast turn may finish inside the UI debounce.
         if (unread) observeUnreadSummaries();
+        observeStudioActivitySummaries();
         if (runtime.destroyed || storeDebounce) return;
         storeDebounce = setTimeout(() => {
           storeDebounce = null;

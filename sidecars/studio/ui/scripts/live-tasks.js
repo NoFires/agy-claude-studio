@@ -657,14 +657,26 @@
     }
 
     const readLiveTasks = createChatLoader('/api/live-tasks',
-      () => ({ conversationId: activeConversationId || '', unbound: isConversationUnbound }),
+      (opts) => ({
+        conversationId: activeConversationId || '',
+        unbound: isConversationUnbound,
+        ...(opts?.fresh ? { fresh: true } : {}),
+      }),
       (data) => {
         liveTasksState = data;
         renderLiveTasksCard();
       });
 
-    async function loadLiveTasks() {
-      await readLiveTasks();
+    async function loadLiveTasks(opts) {
+      await readLiveTasks(opts);
+      const hasRunning = Array.isArray(liveTasksState.running) && liveTasksState.running.length > 0;
+      if (hasRunning) {
+        pendingWakeConfirm = false;
+      } else if (typeof pendingWakeConfirm === 'boolean' && pendingWakeConfirm) {
+        pendingWakeConfirm = false;
+        scheduleChatPoll({ liveDelayMs: 800, liveFresh: true });
+        return;
+      }
       scheduleChatPoll();
     }
 

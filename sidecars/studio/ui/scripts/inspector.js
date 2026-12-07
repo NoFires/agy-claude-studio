@@ -21,6 +21,8 @@
     let isConversationUnbound = false;
     let chatSelectionVersion = 0;
     let chatPollTimer = null;
+    let inspectorPollTimer = null;
+    let pendingWakeConfirm = false;
     // A newly mounted dock may not own the keyboard (the host editor does).
     // Do not mistake that for a blurred window until an actual host blur event.
     let chatFrameFocused = window.parent !== window || document.hasFocus?.() !== false;
@@ -39,8 +41,17 @@
       if (msg.type === 'ag-cs:host-focus' && typeof msg.focused === 'boolean') {
         if (msg.focused === chatFrameFocused) return;
         chatFrameFocused = msg.focused;
-        if (chatFrameFocused) refreshChatData();
-        else scheduleChatPoll();
+        if (chatFrameFocused) refreshChatData({ fresh: true });
+        else scheduleChatPoll({ rescheduleInspector: true });
+        return;
+      }
+      if (msg.type === 'ag-cs:activity-hint') {
+        if (!isChatVisible()) return;
+        pendingWakeConfirm = msg.running === true;
+        void loadLiveTasks({ fresh: true });
+        if (msg.running === false) {
+          void loadConversationInspector();
+        }
         return;
       }
       if (msg.type !== 'ag-cs:active-conversation') return;
@@ -849,24 +860,33 @@
     // intermediate one. The version also handles A -> B -> A and unbinding.
     function createChatLoader(path, makeBody, accept, boundOnly = false) {
       let pending = null;
-      return function () {
-        if (!pending) {
-          pending = Promise.resolve().then(async () => {
-            try {
-              while (isChatVisible() && !(boundOnly && isConversationUnbound)) {
-                const version = chatSelectionVersion;
-                try {
-                  const res = await apiFetch(path, { body: JSON.stringify(makeBody()) });
-                  const data = res.ok ? await res.json() : null;
-                  if (version === chatSelectionVersion && data?.ok) accept(data);
-                } catch {}
-                if (version === chatSelectionVersion) break;
-              }
-            } finally {
-              pending = null;
-            }
-          });
+      let rerun = false;
+      let nextFresh = false;
+      return function (opts) {
+        const wantsFresh = Boolean(opts?.fresh);
+        if (wantsFresh) nextFresh = true;
+        if (pending) {
+          if (wantsFresh) rerun = true;
+          return pending;
         }
+        pending = Promise.resolve().then(async () => {
+          try {
+            while (isChatVisible() && !(boundOnly && isConversationUnbound)) {
+              const version = chatSelectionVersion;
+              const fresh = nextFresh;
+              nextFresh = false;
+              rerun = false;
+              try {
+                const res = await apiFetch(path, { body: JSON.stringify(makeBody({ fresh })) });
+                const data = res.ok ? await res.json() : null;
+                if (version === chatSelectionVersion && data?.ok) accept(data);
+              } catch {}
+              if (version === chatSelectionVersion && !rerun) break;
+            }
+          } finally {
+            pending = null;
+          }
+        });
         return pending;
       };
     }
@@ -900,7 +920,7 @@
     const loadConversationInspector = createChatLoader('/api/conversation-inspector',
       () => ({ conversationId: activeConversationId }), acceptInspectorSnapshot, true);
 
-    document.getElementById('btn-inspector-refresh')?.addEventListener('click', refreshChatData);
+    document.getElementById('btn-inspector-refresh')?.addEventListener('click', () => refreshChatData({ fresh: true }));
     document.getElementById('cd-env-ws-row')?.addEventListener('click', (e) => {
       e.stopPropagation();
       openEnvPopover('workspace', e.currentTarget);
@@ -994,7 +1014,7 @@
     if (scriptsSecEl && scriptsHeadEl) {
       scriptsHeadEl.addEventListener('click', () => toggleGroupCollapse('scripts', scriptsSecEl, scriptsHeadEl));
     }
-    document.getElementById('btn-live-tasks-refresh')?.addEventListener('click', () => void loadLiveTasks());
+    document.getElementById('btn-live-tasks-refresh')?.addEventListener('click', () => void loadLiveTasks({ fresh: true }));
     document.getElementById('btn-script-add')?.addEventListener('click', () => openScriptForm(null));
     document.getElementById('btn-script-cancel')?.addEventListener('click', closeScriptForm);
     document.getElementById('btn-script-save')?.addEventListener('click', () => void triggerSaveScript());
@@ -1024,31 +1044,79 @@
 
     let chatFrameVisible = isStudioFrameVisible();
 
-    function scheduleChatPoll() {
-      clearTimeout(chatPollTimer);
-      chatPollTimer = null;
+    function isWaitingFirstToken(runningList) {
+      return Array.isArray(runningList) && runningList.some((item) => {
+        const act = item?.activity;
+        return act?.kind === 'waiting_ttft' || (act?.kind === 'thinking' && !act?.detail);
+      });
+    }
+
+    function scheduleInspectorPoll() {
+      clearTimeout(inspectorPollTimer);
+      inspectorPollTimer = null;
       if (!isChatVisible()) return;
       const running = liveTasksState.running?.length > 0;
       const delay = running
-        ? (chatFrameFocused ? 5000 : 15000)
+        ? (chatFrameFocused ? 6000 : 20000)
         : (chatFrameFocused ? 20000 : 60000);
-      chatPollTimer = setTimeout(refreshChatData, delay);
+      inspectorPollTimer = setTimeout(() => {
+        inspectorPollTimer = null;
+        if (!isChatVisible()) return;
+        Promise.resolve(loadConversationInspector()).finally(() => {
+          if (isChatVisible() && !inspectorPollTimer) scheduleInspectorPoll();
+        });
+      }, delay);
     }
 
-    function refreshChatData() {
+    function scheduleChatPoll(opts) {
       clearTimeout(chatPollTimer);
       chatPollTimer = null;
+      if (!isChatVisible()) {
+        clearTimeout(inspectorPollTimer);
+        inspectorPollTimer = null;
+        return;
+      }
+      const runningList = Array.isArray(liveTasksState.running) ? liveTasksState.running : [];
+      const running = runningList.length > 0;
+      const waitingTtft = isWaitingFirstToken(runningList);
+      const overrideDelay = Number(opts?.liveDelayMs || 0);
+      const delay = overrideDelay > 0
+        ? overrideDelay
+        : waitingTtft
+        ? (chatFrameFocused ? 1500 : 4000)
+        : running
+        ? (chatFrameFocused ? 2500 : 8000)
+        : (chatFrameFocused ? 20000 : 60000);
+      const nextFresh = Boolean(opts?.liveFresh || waitingTtft);
+      chatPollTimer = setTimeout(() => {
+        chatPollTimer = null;
+        if (!isChatVisible()) return;
+        void loadLiveTasks(nextFresh ? { fresh: true } : undefined);
+      }, delay);
+      if (!inspectorPollTimer || opts?.rescheduleInspector) {
+        scheduleInspectorPoll();
+      }
+    }
+
+    function refreshChatData(opts) {
+      clearTimeout(chatPollTimer);
+      chatPollTimer = null;
+      clearTimeout(inspectorPollTimer);
+      inspectorPollTimer = null;
       if (!isChatVisible()) return;
-      void loadConversationInspector();
-      void loadLiveTasks(); // Reschedules the single chat poll after the read settles.
+      const freshOpts = opts?.fresh ? { fresh: true } : undefined;
+      Promise.resolve(loadConversationInspector()).finally(() => {
+        if (isChatVisible() && !inspectorPollTimer) scheduleInspectorPoll();
+      });
+      void loadLiveTasks(freshOpts); // Reschedules the live-tasks poll after the read settles.
     }
 
     function onChatFrameVisibilityChange() {
       const visible = isStudioFrameVisible();
       if (visible === chatFrameVisible) return;
       chatFrameVisible = visible;
-      if (visible) refreshChatData();
-      else scheduleChatPoll(); // Cancel the timer; visibility/resize will resume it.
+      if (visible) refreshChatData({ fresh: true });
+      else scheduleChatPoll(); // Cancel the timers; visibility/resize will resume them.
     }
     document.addEventListener('visibilitychange', onChatFrameVisibilityChange);
     // In an embedded sidecar iframe, clicking back into the Antigravity chat box
@@ -1058,12 +1126,12 @@
     if (window.parent === window) {
       window.addEventListener('blur', () => {
         chatFrameFocused = false;
-        scheduleChatPoll();
+        scheduleChatPoll({ rescheduleInspector: true });
       });
     }
     window.addEventListener('focus', () => {
       if (chatFrameFocused) return;
       chatFrameFocused = true;
-      refreshChatData();
+      refreshChatData({ fresh: true });
     });
     refreshChatData();

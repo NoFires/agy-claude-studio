@@ -257,3 +257,87 @@ test('A → B → A invalidates late reads even with matching ID; a genuine swit
   assert.equal(ratio.textContent, 'No context data yet');
   assert.equal(nodes.get('cd-mcp-count').textContent, '0');
 });
+
+test('ag-cs:activity-hint wakes idle Sidecar immediately, confirms once if LS lags, and uses fast TTFT cadence', async () => {
+  const calls = [];
+  const events = {};
+  const timers = new Map();
+  let nextTimerId = 1;
+  const nodes = new Map();
+  const noop = () => {};
+  function node() {
+    return {
+      children: [], style: {}, classList: { remove: noop, toggle: noop }, addEventListener: noop, setAttribute: noop,
+      set innerHTML(_) { this.children = []; },
+      appendChild(el) { this.children.push(el); },
+    };
+  }
+  for (const id of ['cd-ctx-bar', 'cd-ctx-rows', 'cd-ctx-ratio', 'cd-mcp-count', 'cd-env-ws-row', 'cd-env-ws-name', 'live-tasks-list', 'live-tasks-badge']) {
+    nodes.set(id, node());
+  }
+  const window = {
+    location: { search: '?conversationId=' + A, origin: 'http://localhost' },
+    parent: {}, innerWidth: 320, innerHeight: 700, addEventListener(type, fn) { events[type] = fn; },
+  };
+  let livePayload = { ok: true, available: true, running: [], recent: [] };
+  const ctx = vm.createContext({
+    URLSearchParams, window,
+    document: { visibilityState: 'visible', addEventListener: noop, getElementById: id => nodes.get(id), createElement: node },
+    activeTab: 'chat', currentConfig: { language: 'zh-CN' },
+    setInterval: noop,
+    setTimeout(fn, delay) { const id = nextTimerId++; timers.set(id, { fn, delay }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    renderStaticChrome: noop, renderNotifySection: noop,
+    renderScriptsCard: noop, refreshStatus: noop, checkUpdateSilently: noop, loadNotifyConfig: noop,
+    loadAiTranslateConfig: noop, loadScripts: noop,
+    apiFetch(path, { body }) {
+      const parsed = JSON.parse(body || '{}');
+      calls.push({ path, body: parsed });
+      if (path === '/api/live-tasks') return Promise.resolve(ok(livePayload));
+      return Promise.resolve(ok(snapshot(A)));
+    },
+  });
+  vm.runInContext(uiSource('tabs.js') + '\n' + uiSource('live-tasks.js') + '\n' + uiSource('inspector.js'), ctx);
+  await new Promise(setImmediate);
+
+  // Initial idle state schedules 20s timers (focused idle)
+  assert.ok([...timers.values()].every(t => t.delay === 20000), 'idle focused polls stay at 20s');
+
+  // 1. Host sends activity-hint (running: true) before LS flushes: immediate fresh /api/live-tasks + single 800ms confirm retry
+  calls.length = 0;
+  events.message({
+    source: window.parent, origin: window.location.origin,
+    data: { type: 'ag-cs:activity-hint', running: true, reason: 'dom' },
+  });
+  await new Promise(setImmediate);
+  assert.deepEqual(calls.map(c => [c.path, Boolean(c.body.fresh)]), [['/api/live-tasks', true]]);
+  const confirmTimer = [...timers.values()].find(t => t.delay === 800);
+  assert.ok(confirmTimer, 'must schedule one 800ms confirm retry when LS still reports empty running list');
+
+  // 2. Confirm retry sees waiting_ttft -> switches live-tasks poll to fast 1500ms while inspector stays at 6000ms
+  calls.length = 0;
+  livePayload = { ok: true, available: true, running: [{ id: A, title: 'Chat', runState: 'RUN_STATE_RUNNING', activity: { kind: 'waiting_ttft' } }], recent: [] };
+  confirmTimer.fn();
+  await new Promise(setImmediate);
+  assert.deepEqual(calls.map(c => [c.path, Boolean(c.body.fresh)]), [['/api/live-tasks', true]]);
+  assert.ok([...timers.values()].some(t => t.delay === 1500), 'waiting_ttft polls every 1.5s when focused');
+
+  // 3. Once thinking snippet arrives, poll relaxes to 2500ms (focused) / 8000ms (blurred)
+  livePayload = { ok: true, available: true, running: [{ id: A, title: 'Chat', runState: 'RUN_STATE_RUNNING', activity: { kind: 'thinking', detail: 'Reading files' } }], recent: [] };
+  await vm.runInContext('loadLiveTasks()', ctx);
+  assert.ok([...timers.values()].some(t => t.delay === 2500), 'normal running polls every 2.5s when focused');
+
+  events.message({ source: window.parent, origin: window.location.origin, data: { type: 'ag-cs:host-focus', focused: false } });
+  assert.ok([...timers.values()].some(t => t.delay === 8000), 'normal running polls every 8s when blurred');
+
+  // 4. Activity hint (running: false) immediately refreshes both live-tasks (fresh) and conversation-inspector
+  calls.length = 0;
+  livePayload = { ok: true, available: true, running: [], recent: [] };
+  events.message({
+    source: window.parent, origin: window.location.origin,
+    data: { type: 'ag-cs:activity-hint', running: false, reason: 'summary' },
+  });
+  await new Promise(setImmediate);
+  assert.ok(calls.some(c => c.path === '/api/live-tasks' && c.body.fresh === true));
+  assert.ok(calls.some(c => c.path === '/api/conversation-inspector'));
+});
