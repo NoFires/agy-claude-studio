@@ -332,7 +332,7 @@
     toggleToolbarPluginPin, syncPluginsSubmenuPinButtons, findActiveTitlebarToolbar,
     teardownToolbarPinnedPlugins, syncToolbarPinnedPlugins, setPinnedDockCollapsed,
     syncLeftSidebar, teardownLeftSidebar, onEmptyProjectClick,
-    syncPinnedStudioDock, syncComposers, teardownNativeContext, SETTINGS_SEC_ID, teardownPageTranslate,
+    syncPinnedStudioDock, syncStudioActivityDomHint, syncComposers, teardownNativeContext, SETTINGS_SEC_ID, teardownPageTranslate,
     syncPluginDetailTranslateButton, pendingThoughtTranslates, createThoughtCancelledError,
     isThoughtTranslateEnabled, handleThoughtTriggerClick, teardownThoughtAutoExpand,
     hasActiveThoughtTranslateState, syncThoughtTranslateButtons, teardownThoughtTranslate,
@@ -575,6 +575,7 @@
     // A composer or its top bar may disappear in this very sync.
     closeDetachedHudOverlays();
     syncPinnedStudioDock();
+    syncStudioActivityDomHint();
     syncToolbarPinnedPlugins();
     syncPluginsSubmenuPinButtons();
     syncPluginDetailTranslateButton();

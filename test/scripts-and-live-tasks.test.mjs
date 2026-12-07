@@ -1340,3 +1340,65 @@ test('getLiveTasksApi promotes an idle HTTP summary parent when a child swarm wo
   assert.equal(res.running[0].activity?.kind, 'subagent');
   assert.equal(res.running[0].activity?.detail, '@menus-and-edit');
 });
+
+test('getLiveTasksApi never pins waiting_ttft or streaming PLANNER_RESPONSE in 30s detail cache when summary signature stays frozen', async (t) => {
+  const { count, data, live } = sidecarPollFixture(t);
+  // Simulate live Antigravity behavior: stepCount, lastModifiedTime, and status stay identical
+  // while a single PLANNER_RESPONSE transitions PENDING -> GENERATING (thinking) -> GENERATING (responding).
+  data.GetCascadeTrajectorySteps = () => ({
+    steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_PENDING', plannerResponse: {} }],
+  });
+  let res = await live();
+  assert.equal(res.running[0].activity?.kind, 'waiting_ttft');
+  assert.equal(count('GetCascadeTrajectorySteps'), 1);
+
+  // Immediately on the next poll (even within 1s, same summary version), waiting_ttft must NOT be served from cache.
+  data.GetCascadeTrajectorySteps = () => ({
+    steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_GENERATING', plannerResponse: { thinking: '' } }],
+  });
+  res = await live();
+  assert.equal(res.running[0].activity?.kind, 'thinking');
+  assert.equal(res.running[0].activity?.detail, '');
+  assert.equal(count('GetCascadeTrajectorySteps'), 2);
+
+  // Blank thinking (no detail yet) is also uncached so the first thought snippet renders immediately.
+  data.GetCascadeTrajectorySteps = () => ({
+    steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_GENERATING', plannerResponse: { thinking: 'Checking cache policy' } }],
+  });
+  res = await live();
+  assert.equal(res.running[0].activity?.kind, 'thinking');
+  assert.equal(res.running[0].activity?.detail, 'Checking cache policy');
+  assert.equal(count('GetCascadeTrajectorySteps'), 3);
+
+  // Streaming thinking/responding uses a bounded 1.5s TTL (not 30s), so it transitions promptly once 1.5s passes.
+  data.GetCascadeTrajectorySteps = () => ({
+    steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_GENERATING', plannerResponse: { response: 'Here is the fix.' } }],
+  });
+  res = await live();
+  assert.equal(res.running[0].activity?.kind, 'thinking', 'within 1.5s streaming TTL, concurrent polls coalesce');
+  assert.equal(count('GetCascadeTrajectorySteps'), 3);
+
+  t.mock.timers.tick(1501);
+  res = await live();
+  assert.equal(res.running[0].activity?.kind, 'responding');
+  assert.equal(res.running[0].activity?.detail, 'Here is the fix.');
+  assert.equal(count('GetCascadeTrajectorySteps'), 4);
+});
+
+test('getLiveTasksApi({ fresh: true }) bypasses positive caches while still respecting ListConversations failure cooldown', async (t) => {
+  const { count, data, opts } = sidecarPollFixture(t);
+  data.ListConversations = () => { throw new Error('rpc_unimplemented'); };
+  let res = await studioMain.getLiveTasksApi({ ...opts, allowCdpFallback: false });
+  assert.equal(res.source, 'language_server');
+  assert.equal(count('ListConversations'), 1);
+  assert.equal(count('GetAllCascadeTrajectories'), 1);
+  assert.equal(count('GetCascadeTrajectorySteps'), 1);
+
+  // Immediate fresh read bypasses GetAllCascadeTrajectories & readActivity positive caches,
+  // but must NOT hammer a failed ListConversations during its 30s failure cooldown.
+  res = await studioMain.getLiveTasksApi({ ...opts, allowCdpFallback: false, fresh: true });
+  assert.equal(res.source, 'language_server');
+  assert.equal(count('ListConversations'), 1, 'failed ListConversations stays in cooldown even on fresh live-tasks');
+  assert.equal(count('GetAllCascadeTrajectories'), 2, 'fresh read bypasses 3s index cache');
+  assert.equal(count('GetCascadeTrajectorySteps'), 2, 'fresh read bypasses activity cache');
+});

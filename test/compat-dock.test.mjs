@@ -1698,6 +1698,9 @@ test('Slash draft protection, Dock multi-view & unbound sync, and multi-window c
           if (part === '[data-lexical-decorator="true"]') return this.getAttribute('data-lexical-decorator') === 'true';
           if (part === '[data-lexical-decorator="true"]') return this.getAttribute('data-lexical-decorator') === 'true';
           if (part === '[data-chip]') return this.hasAttribute('data-chip');
+          if (part === '[data-testid="agent-loading"]') return this.getAttribute('data-testid') === 'agent-loading';
+          if (part === '[data-testid="stop-button"]') return this.getAttribute('data-testid') === 'stop-button';
+          if (part === '[data-testid="input-cancel-button"]') return this.getAttribute('data-testid') === 'input-cancel-button';
           return false;
         });
       },
@@ -1882,6 +1885,24 @@ test('Slash draft protection, Dock multi-view & unbound sync, and multi-window c
       assert.equal(focusPosts().at(-1).msg.focused, focused);
       assert.equal(focusPosts().at(-1).targetOrigin, 'http://127.0.0.1:4332');
     }
+
+    // 1b. Active DOM stop-button flip emits ag-cs:activity-hint immediately with verified targetOrigin
+    const activityPosts = () => postedMsgs.filter(({ msg }) => msg.type === 'ag-cs:activity-hint');
+    const actBefore = activityPosts().length;
+    const stopBtn = doc.createElement('button');
+    stopBtn.setAttribute('data-testid', 'stop-button');
+    cvActive.appendChild(stopBtn);
+    sandbox.window.__agClaudeStudio.refreshConfig(config);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(activityPosts().length, actBefore + 1, 'DOM stop-button mount must emit ag-cs:activity-hint(running: true)');
+    assert.equal(activityPosts().at(-1).msg.running, true);
+    assert.equal(activityPosts().at(-1).msg.reason, 'dom');
+    assert.equal(activityPosts().at(-1).targetOrigin, 'http://127.0.0.1:4332');
+    stopBtn.remove();
+    sandbox.window.__agClaudeStudio.refreshConfig(config);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(activityPosts().length, actBefore + 2, 'DOM stop-button unmount must emit ag-cs:activity-hint(running: false)');
+    assert.equal(activityPosts().at(-1).msg.running, false);
 
     // 2. Switching to new empty conversation without conversationId sends explicit unbound: true message
     cvActive.removeAttribute('data-cascade-id');

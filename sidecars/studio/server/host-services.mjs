@@ -15,7 +15,7 @@ function snapshotHostEnv(env) {
 // an entry detaches the old promise: a late response cannot overwrite a new revision.
 function createHostReadCache(limit) {
   const byFetch = new WeakMap();
-  return function read({ env, fetchFn }, request, { version = '', ttlMs, usable }, load) {
+  return function read({ env, fetchFn }, request, { version = '', ttlMs, usable, fresh = false }, load) {
     const addr = env?.ANTIGRAVITY_LS_ADDRESS;
     const csrf = env?.ANTIGRAVITY_CSRF_TOKEN;
     if (!addr || !csrf || typeof fetchFn !== 'function') return load();
@@ -26,7 +26,7 @@ function createHostReadCache(limit) {
     }
     const key = JSON.stringify([addr, csrf, request]);
     const old = cache.get(key);
-    if (old?.version === version && (old.pending || Date.now() < old.expiresAt)) {
+    if (old?.version === version && (old.pending || (!fresh && Date.now() < old.expiresAt))) {
       cache.delete(key);
       cache.set(key, old);
       return old.pending || old.value;
@@ -73,7 +73,7 @@ const LS = 'exa.language_server_pb.LanguageServerService';
 const CONVERSATIONS = 'product.v1.ConversationService';
 
 async function callHost(service, method, body, {
-  env = process.env, fetchFn = globalThis.fetch, timeoutMs = 4000, fresh = false,
+  env = process.env, fetchFn = globalThis.fetch, timeoutMs = 4000, fresh = false, respectFailureCooldown = false,
 } = {}) {
   env = snapshotHostEnv(env);
   const { ANTIGRAVITY_LS_ADDRESS: addr, ANTIGRAVITY_CSRF_TOKEN: csrf } = env;
@@ -124,7 +124,7 @@ async function callHost(service, method, body, {
     }
     const key = JSON.stringify([addr, csrf]);
     const failure = failures.get(key);
-    if (!fresh && failure && Date.now() < failure.retryAt) {
+    if ((!fresh || respectFailureCooldown) && failure && Date.now() < failure.retryAt) {
       return { ok: false, reason: failure.reason };
     }
 

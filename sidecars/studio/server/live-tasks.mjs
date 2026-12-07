@@ -544,6 +544,21 @@ function mergeSideQuestionItems(cdpItems, activeConvoId, summaries) {
 
 // Retain only the small display value, never the (potentially large) tail steps.
 const readActivity = createHostReadCache(32);
+// Model streaming updates (waiting_ttft -> thinking -> responding) mutate a single
+// PLANNER_RESPONSE step in-place while GetAllCascadeTrajectories keeps stepCount,
+// status, and lastModifiedTime frozen. Never pin waiting_ttft/blank-thinking in
+// the 30s static detail cache, and bound active streaming text cache to 1.5s.
+const STREAMING_ACTIVITY_TTL_MS = 1500;
+
+function resolveLiveActivityTtlMs(policyTtlMs, activity) {
+  if (!activity || policyTtlMs <= 0) return 0;
+  if (activity.kind === 'waiting_ttft') return 0;
+  if (activity.kind === 'thinking' && !activity.detail) return 0;
+  if (activity.kind === 'thinking' || activity.kind === 'responding') {
+    return Math.min(policyTtlMs, STREAMING_ACTIVITY_TTL_MS);
+  }
+  return policyTtlMs;
+}
 
 async function getLiveTasksApi({
   env = process.env,
@@ -551,20 +566,26 @@ async function getLiveTasksApi({
   allowCdpFallback = true,
   conversationId = '',
   unbound = false,
+  fresh = false,
 } = {}) {
   env = snapshotHostEnv(env);
   const reqConvoId = String(conversationId || '').trim();
   const isUnbound = Boolean(unbound);
+  const isFresh = Boolean(fresh);
   const sideQPromise =
     allowCdpFallback && !isUnbound
-      ? queryHostSideQuestions(reqConvoId).catch(() => ({ ok: false, conversationId: reqConvoId, items: [] }))
+      ? queryHostSideQuestions(reqConvoId, { forceRefresh: isFresh }).catch(() => ({ ok: false, conversationId: reqConvoId, items: [] }))
       : Promise.resolve({ ok: false, conversationId: '', items: [] });
-  const sumPromise = callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 2500 }).catch(() => ({
+  const sumPromise = callLanguageServer('GetAllCascadeTrajectories', {}, { env, fetchFn, timeoutMs: 2500, fresh: isFresh }).catch(() => ({
     ok: false,
   }));
 
   const [listRes, sumRes] = await Promise.all([
-    callConversationService('ListConversations', { pageSize: 30, includeArchived: false }, { env, fetchFn }),
+    callConversationService(
+      'ListConversations',
+      { pageSize: 30, includeArchived: false },
+      { env, fetchFn, fresh: isFresh, respectFailureCooldown: true }
+    ),
     sumPromise,
   ]);
   const index = sumRes.ok ? sumRes.data?.trajectorySummaries : null;
@@ -683,12 +704,23 @@ async function getLiveTasksApi({
         const parentOnlyActiveViaChildren = !item.isSideQuestion && isRunning(item.runState) &&
           !selfRunningIds.has(item.id) &&
           (activeSummaryParents.has(item.id) || Boolean(summaries[item.id]?.hasRunningSubagents || summaries[item.id]?.hasActiveChildren));
+        const activityPolicy = summaryCachePolicy(summaries[item.id]);
         const activityPromise = isRunning(item.runState) && item.stepCount > 0
-          ? readActivity({ env, fetchFn }, req, { ...summaryCachePolicy(summaries[item.id]), usable: Boolean }, async () => {
-              const res = await callLanguageServer('GetCascadeTrajectorySteps', req, { env, fetchFn, timeoutMs: 2500 });
-              return res.ok && Array.isArray(res.data?.steps) && res.data.steps.some(Boolean)
-                ? classifyLiveStepActivity(res.data.steps) : null;
-            })
+          ? readActivity(
+              { env, fetchFn },
+              req,
+              {
+                version: activityPolicy.version,
+                ttlMs: (result) => resolveLiveActivityTtlMs(activityPolicy.ttlMs, result),
+                usable: Boolean,
+                fresh: isFresh,
+              },
+              async () => {
+                const res = await callLanguageServer('GetCascadeTrajectorySteps', req, { env, fetchFn, timeoutMs: 2500 });
+                return res.ok && Array.isArray(res.data?.steps) && res.data.steps.some(Boolean)
+                  ? classifyLiveStepActivity(res.data.steps) : null;
+              }
+            )
           : null;
 
         const [subRes, activity] = await Promise.all([subPromise, activityPromise]);
