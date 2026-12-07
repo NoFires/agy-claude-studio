@@ -1577,9 +1577,9 @@ function historySyncHarness(svc, summaries, states) {
     ...usageCore,
     aggregateUsageRollup: (...args) => usageCore.aggregateUsageRollup(...args, new Date(Date.UTC(2026, 11, 6, 12, 30))),
   };
-  const { runtime, sec } = rendererHarness({ svc, summaries, states, storage, usage, dom: document });
+  const { runtime, sec, advance } = rendererHarness({ svc, summaries, states, storage, usage, dom: document });
   return {
-    runtime, sec, storage, home,
+    runtime, sec, advance, storage, home,
     button: () => runtime.panelEl?.querySelector('.ag-cs-home-history-sync'),
     hide() { document.hidden = true; visibility.dispatchEvent(new Event('visibilitychange')); },
     show() { document.hidden = false; visibility.dispatchEvent(new Event('visibilitychange')); },
@@ -1610,12 +1610,12 @@ test('Home history sync is opt-in, newest first and sequential, with live totals
   const recent = { seconds: sec }, old = { seconds: sec - 40 * 86400 };
   summaries.large = { stepCount: 257, lastModifiedTime: recent };
   summaries.old = { stepCount: 2, lastModifiedTime: old };
-  summaries.archived = { summary: { stepCount: 400, lastModifiedTime: recent, annotations: { archived: true } } };
+  summaries.archived = { summary: { stepCount: 400, lastModifiedTime: { seconds: sec - 1 }, annotations: { archived: true } } };
   runtime.syncGreeting(true);
-  await waitForHistory(() => button()?.textContent === 'Sync history (2)');
-  assert.match(button().title, /incomplete \(2 conversations remaining\)/);
+  await waitForHistory(() => button()?.textContent === 'Sync history (3)');
+  assert.match(button().title, /incomplete \(3 conversations remaining\)/);
   assert.match(button().getAttribute('aria-label'), /^Sync history\./);
-  assert.deepEqual(reads, []);
+  assert.deepEqual(reads, [], 'passive Home refresh must still skip archived, large, and old conversations');
 
   // These routes become available after passive Home has already deferred them.
   svc.getCascadeTrajectoryGeneratorMetadata = async ({ cascadeId }) => {
@@ -1629,23 +1629,29 @@ test('Home history sync is opt-in, newest first and sequential, with live totals
   } };
   button().dispatch('click');
   await waitForHistory(() => pending.length === 1);
-  assert.equal(button().textContent, 'Pause sync (0/4)');
+  assert.equal(button().textContent, 'Pause sync (0/5)');
   await runtime.refreshUsageRollup(true);
   pending.shift()();
 
+  // light runs via metadata, then archived suspends on full RPC.
   await waitForHistory(() => pending.length === 1);
-  assert.deepEqual(reads, ['large', 'old']);
+  assert.deepEqual(reads, ['large', 'archived']);
   assert.deepEqual(light, ['light']);
-  assert.equal(button().textContent, 'Pause sync (2/4)');
+  assert.equal(button().textContent, 'Pause sync (2/5)');
   const cache = () => JSON.parse(storage.getItem(rollupKey));
   assert.deepEqual(Object.keys(cache()), ['large']);
   assert.equal(runtime.panelEl.querySelector('[data-stat="calls"] .ag-cs-home-stat-value').textContent, '2');
   assert.ok(runtime.panelEl.querySelectorAll('.ag-cs-home-heat-cell').some((cell) => Number(cell.getAttribute('data-level')) > 0));
   pending.shift()();
 
+  // old suspends on full RPC next.
+  await waitForHistory(() => pending.length === 1);
+  assert.deepEqual(reads, ['large', 'archived', 'old']);
+  pending.shift()();
+
   await waitForHistory(() => !button());
-  assert.deepEqual(Object.keys(cache()), ['large', 'light', 'old', 'live']);
-  assert.deepEqual(reads, ['large', 'old']);
+  assert.deepEqual(Object.keys(cache()), ['large', 'light', 'archived', 'old', 'live']);
+  assert.deepEqual(reads, ['large', 'archived', 'old']);
   assert.equal(peak, 1);
 });
 
@@ -1840,6 +1846,62 @@ test('Manual history sync batches localStorage writes instead of serializing ful
   await waitForHistory(() => !button());
   assert.ok(writes >= 2 && writes <= 5, `Expected batched writes (2..5) for 12 items, got ${writes}`);
   assert.equal(Object.keys(JSON.parse(storage.getItem(rollupKey))).length, 12);
+});
+
+test('Manual history sync includes host-archived conversations and suppresses ghost failures during cooldown', async () => {
+  const summaries = {}, reads = [];
+  let ghostReadable = false;
+  const svc = {
+    async getCascadeTrajectory({ cascadeId }) {
+      reads.push(cascadeId);
+      if (cascadeId === 'ghost' && !ghostReadable) throw new Error('not found');
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
+  };
+  const { runtime, sec, advance, button, storage } = historySyncHarness(svc, summaries);
+  summaries.archOk = { stepCount: 2, lastModifiedTime: { seconds: sec }, annotations: { archived: true } };
+  summaries.ghost = { stepCount: 500, lastModifiedTime: { seconds: sec - 10 }, annotations: { archived: true } };
+
+  // Passive Home entry must still skip archived summaries (0 RPCs).
+  runtime.syncGreeting(true);
+  await waitForHistory(() => button()?.textContent === 'Sync history (2)');
+  assert.deepEqual(reads, []);
+
+  // Manual sync reads archOk and persists it; ghost fails and enters cooldown so the badge clears cleanly.
+  button().dispatch('click');
+  await waitForHistory(() => !button());
+  assert.deepEqual(reads, ['archOk', 'ghost']);
+  assert.deepEqual(Object.keys(JSON.parse(storage.getItem(rollupKey))), ['archOk']);
+
+  // After cooldown expires (5 min), ghost becomes eligible again and succeeds once restored.
+  ghostReadable = true;
+  advance(300001);
+  runtime.renderHomePanel(true);
+  await waitForHistory(() => button()?.textContent === 'Sync history (1)');
+  button().dispatch('click');
+  await waitForHistory(() => !button());
+  assert.deepEqual(Object.keys(JSON.parse(storage.getItem(rollupKey))), ['archOk', 'ghost']);
+});
+
+test('Deleted historical usage records retain up to 2000 entries before pruning oldest', async () => {
+  const { sandbox: { localStorage: storage } } = createPassiveQuotaSandbox({});
+  const seed = {};
+  for (let i = 0; i < 2005; i++) {
+    seed[`del_${i}`] = { cascadeId: `del_${i}`, calls: 1, days: { '2026-12-01': { total: 100 } }, lastModifiedSec: 1000 + i, deleted: true };
+  }
+  storage.setItem(rollupKey, JSON.stringify(seed));
+  const summaries = { alive: { stepCount: 2, lastModifiedTime: { seconds: 9999 } } };
+  const svc = {
+    async getCascadeTrajectory() {
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
+  };
+  const { runtime } = rendererHarness({ svc, summaries, storage });
+  await runtime.refreshUsageRollup(true);
+  const deletedRemaining = Array.from(runtime.usageRecords.values()).filter((r) => r?.deleted);
+  assert.equal(deletedRemaining.length, 2000);
+  assert.equal(runtime.usageRecords.has('del_0'), false, 'oldest deleted records beyond 2000 are pruned');
+  assert.equal(runtime.usageRecords.has('del_5'), true, 'newest 2000 deleted records survive');
 });
 
 test('HUD bounds child reads, preserves order/turn payloads, and reuses unchanged massive analysis', async () => {

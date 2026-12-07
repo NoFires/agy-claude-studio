@@ -805,12 +805,14 @@
   // ── Usage Rollup Store (Incremental localStorage cache + live refresh) ──
   const usageRecords = new Map(); // cascadeId -> record
   const deferredUsage = new Map(); // id -> { version, retryAt }; never a synthetic zero record
+  const manualFailedUsage = new Map(); // id -> { version, retryAt }; suppresses ghost/unreadable manual failures during cooldown
   let homeVisitUsed = 0;
   let homeVisitEpoch = 0;
   let usageLoading = false;
   let usageHasData = false;
   let usageCacheDirty = false;
   let usageRevision = 0;
+  let manualFailedRevision = 0;
   let historySync = null;
   let lastUsageFetchAt = 0;
   let bookPick = 0.07; // picks Alice / classic benchmark stably per home mount, refreshed on return
@@ -841,7 +843,7 @@
 
   loadUsageCache();
 
-  const MAX_DELETED_USAGE_RECORDS = 400;
+  const MAX_DELETED_USAGE_RECORDS = 2000;
   function hasHistoricalUsage(rec) {
     if (!rec || typeof rec !== 'object') return false;
     if (Number(rec.calls || 0) > 0) return true;
@@ -872,6 +874,7 @@
     if (!rec || (!hasHistoricalUsage(rec) && hasHistoricalUsage(previous))) return false;
     if (sum) rec.homeVersion = homeUsageVersion(id, sum);
     deferredUsage.delete(id);
+    if (manualFailedUsage.delete(id)) manualFailedRevision++;
     if (rec.homeVersion !== previous?.homeVersion || rec.calls !== previous?.calls ||
         JSON.stringify(rec) !== JSON.stringify(previous)) {
       usageRecords.set(id, rec);
@@ -894,8 +897,23 @@
     return { ...state?.cascadeTrajectorySummaries, ...state?.trajectorySummaries?.summaries };
   }
 
-  function isUnsyncedUsage(id, sum) {
-    return sum && !sum.annotations?.archived && !isCurrentUsage(id, sum);
+  function isUnsyncedUsage(id, sum, includeArchived = false) {
+    return Boolean(sum && (includeArchived || !sum.annotations?.archived) && !isCurrentUsage(id, sum));
+  }
+
+  function isManualFailedCooldown(id, sum, now = Date.now()) {
+    const failed = manualFailedUsage.get(id);
+    if (!failed) return false;
+    if (failed.version !== homeUsageVersion(id, sum) || now >= failed.retryAt) {
+      manualFailedUsage.delete(id);
+      manualFailedRevision++;
+      return false;
+    }
+    return true;
+  }
+
+  function isManualSyncEligible(id, sum, now = Date.now()) {
+    return isUnsyncedUsage(id, sum, true) && !isManualFailedCooldown(id, sum, now);
   }
 
   // Keep memory/localStorage bounded: only the most recently active deleted records survive.
@@ -1000,6 +1018,7 @@
       const sum = unwrapHomeSummary(raw);
       if (isCurrentUsage(id, sum)) {
         deferredUsage.delete(id);
+        if (manualFailedUsage.delete(id)) manualFailedRevision++;
         continue;
       }
       if (sum.annotations?.archived) continue;
@@ -1011,6 +1030,12 @@
     }
     for (const id of deferredUsage.keys()) {
       if (!presentIds.has(id)) deferredUsage.delete(id);
+    }
+    for (const id of manualFailedUsage.keys()) {
+      if (!presentIds.has(id)) {
+        manualFailedUsage.delete(id);
+        manualFailedRevision++;
+      }
     }
     let deletedStateMutated = false;
     for (const [id, rec] of Array.from(usageRecords.entries())) {
@@ -1091,12 +1116,12 @@
     return unwrapHomeSummary(raw);
   }
 
-  async function updateHomeUsage(id, sum, h, plan, canContinue = () => !runtime.destroyed) {
+  async function updateHomeUsage(id, sum, h, plan, canContinue = () => !runtime.destroyed, manual = false) {
     const previous = usageRecords.get(id);
     const isCurrent = () => {
       if (!canContinue() || usageRecords.get(id) !== previous) return false;
       const current = currentHomeSummary(h.store, id);
-      return current && !current.annotations?.archived && homeUsageVersion(id, current) === homeUsageVersion(id, sum);
+      return current && (manual || !current.annotations?.archived) && homeUsageVersion(id, current) === homeUsageVersion(id, sum);
     };
     try {
       const rec = await readHomeUsage(id, sum, h, plan, isCurrent);
@@ -1104,7 +1129,13 @@
     } catch {
       if (!isCurrent()) return;
     }
-    deferredUsage.set(id, { version: homeUsageVersion(id, sum), retryAt: Date.now() + 300000 });
+    const version = homeUsageVersion(id, sum);
+    const retryAt = Date.now() + 300000;
+    deferredUsage.set(id, { version, retryAt });
+    if (manual) {
+      manualFailedUsage.set(id, { version, retryAt });
+      manualFailedRevision++;
+    }
   }
 
   function canSyncHistory(job) {
@@ -1147,9 +1178,10 @@
       if (!canContinue()) return;
       const { h } = job;
       const work = [];
+      const now = Date.now();
       for (const [id, raw] of Object.entries(homeSummaries(h.store.getState()))) {
         const sum = unwrapHomeSummary(raw);
-        if (isUnsyncedUsage(id, sum)) work.push([id, timeSec(sum.lastModifiedTime)]);
+        if (isManualSyncEligible(id, sum, now)) work.push([id, timeSec(sum.lastModifiedTime)]);
       }
       work.sort((a, b) => b[1] - a[1]);
       job.total = work.length;
@@ -1161,9 +1193,9 @@
         await new Promise((resolve) => setTimeout(resolve, 0));
         if (!canContinue()) break;
         const sum = currentHomeSummary(h.store, id);
-        if (isUnsyncedUsage(id, sum)) {
+        if (isManualSyncEligible(id, sum)) {
           const revBefore = usageRevision;
-          await updateHomeUsage(id, sum, h, planHomeRead(id, sum, h, true), canContinue);
+          await updateHomeUsage(id, sum, h, planHomeRead(id, sum, h, true), canContinue, true);
           if (usageRevision !== revBefore) {
             dirtySinceSave++;
             const nowMs = Date.now();
@@ -1308,12 +1340,22 @@
     const fallback = state?.cascadeTrajectorySummaries;
     const revision = usageRevision;
     const cloudCount = cloudOnlyCascadeIds.size;
+    const failedRev = manualFailedRevision;
+    const now = Date.now();
     if (unsyncedCountCache && unsyncedCountCache.primary === primary && unsyncedCountCache.fallback === fallback &&
         unsyncedCountCache.revision === revision &&
-        unsyncedCountCache.cloudCount === cloudCount) return unsyncedCountCache.count;
-    const count = Object.entries(homeSummaries(state)).filter(([id, raw]) =>
-      isUnsyncedUsage(id, unwrapHomeSummary(raw))).length;
-    unsyncedCountCache = { primary, fallback, revision, cloudCount, count };
+        unsyncedCountCache.cloudCount === cloudCount &&
+        unsyncedCountCache.failedRev === failedRev &&
+        now < unsyncedCountCache.nextRetryAt) return unsyncedCountCache.count;
+    let count = 0;
+    for (const [id, raw] of Object.entries(homeSummaries(state))) {
+      if (isManualSyncEligible(id, unwrapHomeSummary(raw), now)) count++;
+    }
+    let nextRetryAt = Infinity;
+    for (const entry of manualFailedUsage.values()) {
+      if (entry.retryAt < nextRetryAt) nextRetryAt = entry.retryAt;
+    }
+    unsyncedCountCache = { primary, fallback, revision, cloudCount, failedRev: manualFailedRevision, nextRetryAt, count };
     return count;
   }
 
