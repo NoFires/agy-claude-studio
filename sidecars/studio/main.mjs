@@ -34,6 +34,7 @@ import {
   getAiTranslateConfigApi,
   saveAiTranslateConfigApi,
   testAiTranslateApi,
+  listOpenAiModelsApi,
 } from './server/integrations.mjs';
 import { getLiveTasksApi } from './server/live-tasks.mjs';
 import {
@@ -85,6 +86,7 @@ function registerStudioApis(app, ResponseClass = globalThis.Response) {
   api('/api/ai-translate/read', () => getAiTranslateConfigApi());
   api('/api/ai-translate/save', async (data) => saveAiTranslateConfigApi(data));
   api('/api/ai-translate/test', async (data) => testAiTranslateApi(data));
+  api('/api/ai-translate/models', async (data) => listOpenAiModelsApi(data));
   api('/api/live-tasks', async (data) =>
     getLiveTasksApi({
       conversationId: String(data?.conversationId || '').trim(),
@@ -243,6 +245,7 @@ export {
   getAiTranslateConfigApi,
   saveAiTranslateConfigApi,
   testAiTranslateApi,
+  listOpenAiModelsApi,
   getScriptsApi,
   upsertScriptApi,
   deleteScriptApi,

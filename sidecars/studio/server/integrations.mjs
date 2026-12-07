@@ -196,7 +196,9 @@ function aiTranslatePatch(input, existing, { testDraft = false } = {}) {
   // A blank password entry means unchanged; a different destination invalidates the saved key in core.
   if (input.clearKey === true) patch[keyField] = '';
   else if (typeof input[keyField] === 'string' && input[keyField].trim()) patch[keyField] = input[keyField];
-  const fields = isCustom ? ['openaiBaseUrl', 'openaiModel'] : ['model', 'fallbackModel', 'longTextModel'];
+  const fields = isCustom
+    ? ['openaiBaseUrl', 'openaiModel', 'openaiReasoningEffort']
+    : ['model', 'fallbackModel', 'longTextModel'];
   for (const field of [...fields, 'customPrompt']) {
     if (Object.hasOwn(input, field)) patch[field] = input[field];
   }
@@ -204,8 +206,17 @@ function aiTranslatePatch(input, existing, { testDraft = false } = {}) {
 }
 
 function aiConfigError(error) {
-  return { ok: false, error: ['invalid_provider', 'invalid_openai_model', 'invalid_openai_endpoint'].includes(error.message)
-    ? error.message : 'invalid_translate_config' };
+  return {
+    ok: false,
+    error: [
+      'invalid_provider',
+      'invalid_openai_model',
+      'invalid_openai_endpoint',
+      'invalid_openai_reasoning_effort',
+    ].includes(error.message)
+      ? error.message
+      : 'invalid_translate_config',
+  };
 }
 
 function saveAiTranslateConfigApi(data, { dataDir = resolveAiTranslateDir(), env = process.env } = {}) {
@@ -269,6 +280,54 @@ async function testAiTranslateApi(
   };
 }
 
+async function listOpenAiModelsApi(
+  data,
+  {
+    dataDir = resolveAiTranslateDir(),
+    fetchImpl = typeof fetch === 'function' ? fetch : null,
+    env = process.env,
+  } = {}
+) {
+  void env;
+  const input = data && typeof data === 'object' && data.config && typeof data.config === 'object'
+    ? data.config
+    : (data && typeof data === 'object' ? data : {});
+  let existing;
+  try {
+    existing = aiTranslateCore.readAiTranslateConfig(dataDir, { strict: true });
+  } catch (error) {
+    return { ok: false, error: aiConfigError(error).error, models: [] };
+  }
+  const hasDraftUrl = Object.hasOwn(input, 'openaiBaseUrl') && input.openaiBaseUrl !== undefined;
+  const rawBaseUrl = hasDraftUrl ? input.openaiBaseUrl : existing.openaiBaseUrl;
+  let targetBaseUrl;
+  try {
+    targetBaseUrl = aiTranslateCore.normalizeOpenAiBaseUrl(rawBaseUrl);
+  } catch {
+    return { ok: false, error: 'invalid_openai_endpoint', models: [] };
+  }
+  if (!targetBaseUrl) {
+    return { ok: false, error: 'invalid_openai_endpoint', models: [] };
+  }
+  let apiKey = '';
+  if (input.clearKey === true) {
+    apiKey = '';
+  } else if (typeof input.openaiApiKey === 'string' && input.openaiApiKey.trim()) {
+    apiKey = input.openaiApiKey;
+  } else if (
+    existing.openaiBaseUrl &&
+    aiTranslateCore.openAiEndpoint(targetBaseUrl) === aiTranslateCore.openAiEndpoint(existing.openaiBaseUrl) &&
+    aiTranslateCore.openAiModelsEndpoint(targetBaseUrl) === aiTranslateCore.openAiModelsEndpoint(existing.openaiBaseUrl)
+  ) {
+    apiKey = existing.openaiApiKey;
+  }
+  return aiTranslateCore.fetchOpenAiModels({
+    baseUrl: targetBaseUrl,
+    apiKey,
+    fetchImpl,
+  });
+}
+
 export {
   getScriptsApi,
   upsertScriptApi,
@@ -280,4 +339,5 @@ export {
   getAiTranslateConfigApi,
   saveAiTranslateConfigApi,
   testAiTranslateApi,
+  listOpenAiModelsApi,
 };

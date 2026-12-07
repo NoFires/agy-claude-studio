@@ -12,7 +12,10 @@ const MAX_CUSTOM_PROMPT_LEN = 500;
 const TRANSLATE_CACHE_MAX = 200;
 const DEFAULT_TIMEOUT_MS = 9500;
 const MAX_OPENAI_RESPONSE_BYTES = 512 * 1024;
+const MAX_OPENAI_MODELS_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_OPENAI_MODELS_COUNT = 1000;
 const OPENAI_PROVIDER = 'openai-compatible';
+const OPENAI_REASONING_EFFORTS = Object.freeze(['', 'none', 'minimal', 'low', 'medium', 'high']);
 
 const AI_TRANSLATE_MODELS = [
   {
@@ -50,6 +53,7 @@ const DEFAULT_AI_TRANSLATE_CONFIG = {
   openaiBaseUrl: '',
   openaiModel: '',
   openaiApiKey: '',
+  openaiReasoningEffort: '',
   apiKey: '',
   model: 'gemma-4-26b-a4b-it',
   fallbackModel: 'gemma-4-31b-it',
@@ -132,11 +136,26 @@ function normalizeOpenAiBaseUrl(raw) {
   return url.origin + url.pathname.replace(/\/+$/, '');
 }
 
+function openAiApiBase(baseUrl) {
+  const normalized = normalizeOpenAiBaseUrl(baseUrl);
+  if (!normalized) return '';
+  const { origin, pathname } = new URL(normalized);
+  if (pathname === '/') return `${origin}/v1`;
+  if (pathname.endsWith('/chat/completions')) {
+    return `${origin}${pathname.slice(0, -'/chat/completions'.length)}`;
+  }
+  return `${origin}${pathname}`;
+}
+
 function openAiEndpoint(baseUrl) {
-  if (!baseUrl) return '';
-  const { origin, pathname } = new URL(baseUrl);
-  return origin + (pathname === '/' ? '/v1/chat/completions' :
-    pathname.endsWith('/chat/completions') ? pathname : pathname + '/chat/completions');
+  const apiBase = openAiApiBase(baseUrl);
+  return apiBase ? `${apiBase}/chat/completions` : '';
+}
+
+function openAiModelsEndpoint(baseUrl) {
+  const apiBase = openAiApiBase(baseUrl);
+  if (!apiBase) throw new Error('invalid_openai_endpoint');
+  return `${apiBase}/models`;
 }
 
 function customModel(raw) {
@@ -144,6 +163,16 @@ function customModel(raw) {
   if (model === null || model.length > 256 || /[\u0000-\u001f\u007f]/.test(model)) throw new Error('invalid_openai_model');
   // Model is an opaque JSON body field: Ollama tags and provider/model identifiers are valid.
   return model;
+}
+
+function sanitizeOpenAiReasoningEffort(raw) {
+  if (raw === '' || raw === null) return '';
+  if (typeof raw !== 'string') throw new Error('invalid_openai_reasoning_effort');
+  const value = raw.trim().toLowerCase();
+  if (!OPENAI_REASONING_EFFORTS.includes(value)) {
+    throw new Error('invalid_openai_reasoning_effort');
+  }
+  return value;
 }
 
 function sanitizeCustomPrompt(raw) {
@@ -166,6 +195,7 @@ function sanitizeAiTranslateConfig(raw, base = DEFAULT_AI_TRANSLATE_CONFIG) {
     openaiBaseUrl: normalizeOpenAiBaseUrl(safeBase.openaiBaseUrl ?? ''),
     openaiModel: customModel(safeBase.openaiModel ?? ''),
     openaiApiKey: sanitizeApiKey(safeBase.openaiApiKey),
+    openaiReasoningEffort: sanitizeOpenAiReasoningEffort(safeBase.openaiReasoningEffort ?? ''),
     apiKey: sanitizeApiKey(safeBase.apiKey),
     model: sanitizeModelId(safeBase.model, DEFAULT_AI_TRANSLATE_CONFIG.model),
     fallbackModel: sanitizeOptionalModelId(safeBase.fallbackModel, DEFAULT_AI_TRANSLATE_CONFIG.fallbackModel),
@@ -184,6 +214,9 @@ function sanitizeAiTranslateConfig(raw, base = DEFAULT_AI_TRANSLATE_CONFIG) {
   }
   if (Object.hasOwn(raw, 'openaiApiKey')) out.openaiApiKey = sanitizeApiKey(raw.openaiApiKey);
   if (Object.hasOwn(raw, 'openaiModel')) out.openaiModel = customModel(raw.openaiModel);
+  if (Object.hasOwn(raw, 'openaiReasoningEffort')) {
+    out.openaiReasoningEffort = sanitizeOpenAiReasoningEffort(raw.openaiReasoningEffort);
+  }
   if (Object.prototype.hasOwnProperty.call(raw, 'apiKey')) {
     out.apiKey = sanitizeApiKey(raw.apiKey);
   }
@@ -296,6 +329,7 @@ function toPublicAiTranslateConfig(config, env = process.env) {
     provider: safe.provider,
     openaiBaseUrl: safe.openaiBaseUrl,
     openaiModel: safe.openaiModel,
+    openaiReasoningEffort: safe.openaiReasoningEffort,
     openaiKeyMasked: maskApiKey(safe.openaiApiKey),
     aiStudioKeyMasked: maskApiKey(studioKey.apiKey),
     aiStudioHasEnvKey: studioKey.hasEnvKey,
@@ -374,9 +408,9 @@ function redactSecret(message, secret) {
   return raw.split(secret).join('[REDACTED]');
 }
 
-function buildCacheKey({ provider, endpoint, modelChain, targetLang, scene = 'thought', customPrompt = '', text, apiKey }) {
+function buildCacheKey({ provider, endpoint, modelChain, reasoningEffort = '', targetLang, scene = 'thought', customPrompt = '', text, apiKey }) {
   return createHash('sha256')
-    .update(JSON.stringify([provider, endpoint, apiKey, scene, modelChain, targetLang, customPrompt, text]))
+    .update(JSON.stringify([provider, endpoint, apiKey, scene, modelChain, reasoningEffort, targetLang, customPrompt, text]))
     .digest('hex');
 }
 
@@ -582,48 +616,229 @@ function classifyErrorReason(err) {
   return 'network_error';
 }
 
+function stripLeadingThinkTags(text) {
+  const src = String(text || '');
+  let pos = 0;
+
+  while (pos < src.length) {
+    let wsEnd = pos;
+    while (wsEnd < src.length && /\s/.test(src[wsEnd])) wsEnd++;
+    if (wsEnd >= src.length) return '';
+    if (!/^<think>/i.test(src.slice(wsEnd, wsEnd + 7))) {
+      return src.slice(pos);
+    }
+    let depth = 1;
+    const tagRe = /<\/?think>/gi;
+    tagRe.lastIndex = wsEnd + 7;
+    let match;
+    while (depth > 0 && (match = tagRe.exec(src)) !== null) {
+      if (match[0][1] === '/') depth--;
+      else depth++;
+    }
+    if (depth > 0) {
+      // Unclosed leading <think> block: never expose truncated chain-of-thought as translation.
+      return '';
+    }
+    pos = tagRe.lastIndex;
+  }
+  return '';
+}
+
+function cancelResponseBody(res) {
+  try {
+    void res?.body?.cancel?.()?.catch?.(() => {});
+  } catch {}
+}
+
+async function readBoundedJsonResponse(res, maxBytes) {
+  if (res.body) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of res.body) {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+      size += buf.byteLength;
+      if (size > maxBytes) {
+        cancelResponseBody(res);
+        throw new Error('oversize');
+      }
+      chunks.push(buf);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  }
+  return res.json();
+}
+
 // Do not surface provider response bodies/errors: they can echo credentials, prompts, or URLs.
 async function requestOpenAiTranslation({ config, apiKey, prompt, fetchImpl, timeoutMs }) {
-  const signal = AbortSignal.timeout(timeoutMs); // includes streaming/decoding the response body
+  const endpoint = openAiEndpoint(config.openaiBaseUrl);
+  const effort = config.openaiReasoningEffort || '';
+  const attempts = !effort
+    ? [{ effort: '', fallbackReason: '' }]
+    : effort === 'none'
+      ? [
+          { effort: 'none', fallbackReason: '' },
+          { effort: 'minimal', fallbackReason: 'reasoning_effort:none->minimal' },
+          { effort: '', fallbackReason: 'reasoning_effort_omitted' },
+        ]
+      : [
+          { effort, fallbackReason: '' },
+          { effort: '', fallbackReason: 'reasoning_effort_omitted' },
+        ];
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+  };
+  const deadline = Date.now() + timeoutMs;
+
   let res;
-  try {
-    res = await fetchImpl(openAiEndpoint(config.openaiBaseUrl), {
-      method: 'POST',
-      redirect: 'error',
-      credentials: 'omit',
-      signal,
-      headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
-      body: JSON.stringify({ model: config.openaiModel, messages: [{ role: 'user', content: prompt }] }),
-    });
-  } catch {
-    throw new Error(signal.aborted ? 'timeout' : 'network_error');
-  }
-  if (!res?.ok) {
-    void res?.body?.cancel?.().catch(() => {});
+  let signal;
+  let fallbackReason = '';
+  for (let i = 0; i < attempts.length; i++) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new Error('timeout');
+    }
+    const attempt = attempts[i];
+    const body = {
+      model: config.openaiModel,
+      messages: [{ role: 'user', content: prompt }],
+    };
+    if (attempt.effort) {
+      body.reasoning_effort = attempt.effort;
+    }
+    signal = AbortSignal.timeout(remainingMs); // includes streaming/decoding the response body
+    try {
+      res = await fetchImpl(endpoint, {
+        method: 'POST',
+        redirect: 'error',
+        credentials: 'omit',
+        signal,
+        headers,
+        body: JSON.stringify(body),
+      });
+    } catch {
+      throw new Error(signal.aborted ? 'timeout' : 'network_error');
+    }
+    if (res?.ok) {
+      fallbackReason = attempt.fallbackReason;
+      break;
+    }
+    cancelResponseBody(res);
+    if (res?.status === 400 && i < attempts.length - 1) {
+      continue;
+    }
     throw new Error(Number.isInteger(res?.status) ? `http_${res.status}` : 'network_error');
   }
   let data;
   try {
     // Bound decompressed bytes, not just Content-Length. Native fetch responses always have a
     // ReadableStream for a nonempty body; bodyless mocks can implement the standard json() API.
-    if (res.body) {
-      const chunks = [];
-      let size = 0;
-      for await (const chunk of res.body) {
-        size += chunk.byteLength;
-        if (size > MAX_OPENAI_RESPONSE_BYTES) throw new Error('oversize');
-        chunks.push(chunk);
-      }
-      data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    } else {
-      data = await res.json();
-    }
+    data = await readBoundedJsonResponse(res, MAX_OPENAI_RESPONSE_BYTES);
   } catch {
     throw new Error(signal.aborted ? 'timeout' : 'invalid_response');
   }
   const answer = data?.choices?.[0]?.message?.content;
-  if (typeof answer !== 'string' || !answer.trim()) throw new Error('empty_response');
-  return redactSecret(answer.trim(), apiKey);
+  if (typeof answer !== 'string') throw new Error('empty_response');
+  const cleaned = stripLeadingThinkTags(answer).trim();
+  if (!cleaned) throw new Error('empty_response');
+  return {
+    translatedText: redactSecret(cleaned, apiKey),
+    fallbackReason,
+  };
+}
+
+async function fetchOpenAiModels({
+  baseUrl,
+  apiKey = '',
+  fetchImpl = typeof fetch === 'function' ? fetch : null,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+} = {}) {
+  let endpoint;
+  try {
+    endpoint = openAiModelsEndpoint(baseUrl);
+  } catch {
+    return { ok: false, error: 'invalid_openai_endpoint', models: [] };
+  }
+  if (typeof fetchImpl !== 'function') {
+    return { ok: false, error: 'fetch_unavailable', models: [] };
+  }
+  const safeApiKey = sanitizeApiKey(apiKey);
+  const safeTimeout = Math.trunc(Math.max(500, Math.min(60000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS)));
+  const signal = AbortSignal.timeout(safeTimeout);
+  let res;
+  try {
+    res = await fetchImpl(endpoint, {
+      method: 'GET',
+      redirect: 'error',
+      credentials: 'omit',
+      signal,
+      headers: {
+        Accept: 'application/json',
+        ...(safeApiKey ? { Authorization: `Bearer ${safeApiKey}` } : {}),
+      },
+    });
+  } catch {
+    return { ok: false, error: signal.aborted ? 'timeout' : 'network_error', models: [] };
+  }
+  if (!res?.ok) {
+    cancelResponseBody(res);
+    return {
+      ok: false,
+      error: Number.isInteger(res?.status) ? `http_${res.status}` : 'network_error',
+      models: [],
+    };
+  }
+  let data;
+  try {
+    data = await readBoundedJsonResponse(res, MAX_OPENAI_MODELS_RESPONSE_BYTES);
+  } catch {
+    return { ok: false, error: signal.aborted ? 'timeout' : 'invalid_response', models: [] };
+  }
+  let rawList = null;
+  if (Array.isArray(data)) {
+    rawList = data;
+  } else if (data && typeof data === 'object') {
+    if (Array.isArray(data.data)) rawList = data.data;
+    else if (Array.isArray(data.models)) rawList = data.models;
+  }
+  if (!rawList) {
+    return { ok: false, error: 'invalid_response', models: [] };
+  }
+  const seen = new Set();
+  for (const item of rawList) {
+    let candidate = '';
+    if (typeof item === 'string') {
+      candidate = item;
+    } else if (item && typeof item === 'object') {
+      if (typeof item.id === 'string' && item.id.trim()) {
+        candidate = item.id;
+      } else if (typeof item.name === 'string' && item.name.trim()) {
+        candidate = item.name.trim().replace(/^models\//, '');
+      }
+    }
+    if (!candidate) continue;
+    let validated;
+    try {
+      validated = customModel(candidate);
+    } catch {
+      continue;
+    }
+    if (validated && (!safeApiKey || !validated.includes(safeApiKey))) {
+      seen.add(validated);
+    }
+  }
+  const sorted = Array.from(seen).sort((a, b) => {
+    const la = a.toLowerCase();
+    const lb = b.toLowerCase();
+    if (la < lb) return -1;
+    if (la > lb) return 1;
+    if (a < b) return -1;
+    if (a > b) return 1;
+    return 0;
+  });
+  const truncated = sorted.length > MAX_OPENAI_MODELS_COUNT;
+  const models = truncated ? sorted.slice(0, MAX_OPENAI_MODELS_COUNT) : sorted;
+  return { ok: true, models, truncated };
 }
 
 async function executeTranslate({ text, targetLang, scene, config, apiKey, fetchImpl, timeoutMs }) {
@@ -635,11 +850,11 @@ async function executeTranslate({ text, targetLang, scene, config, apiKey, fetch
   if (config.provider === OPENAI_PROVIDER) {
     const result = { provider: OPENAI_PROVIDER, modelUsed: config.openaiModel, cached: false, fallbackReason: '' };
     try {
-      const translatedText = await requestOpenAiTranslation({ config, apiKey, prompt, fetchImpl, timeoutMs });
-      return { ...result, ok: true, translatedText, latencyMs: Date.now() - startedAt };
+      const { translatedText, fallbackReason } = await requestOpenAiTranslation({ config, apiKey, prompt, fetchImpl, timeoutMs });
+      return { ...result, ok: true, translatedText, fallbackReason, latencyMs: Math.max(0, Date.now() - startedAt) };
     } catch (err) {
       // A local/custom provider is a privacy boundary. No Gemini or Google Translate fallback.
-      return { ...result, ok: false, translatedText: '', latencyMs: Date.now() - startedAt, error: err.message };
+      return { ...result, ok: false, translatedText: '', latencyMs: Math.max(0, Date.now() - startedAt), error: err.message };
     }
   }
 
@@ -750,7 +965,7 @@ async function translateText({
       ? sanitizeAiTranslateConfig(configOverride, storedConfig)
       : storedConfig;
   } catch (err) {
-    const error = ['invalid_provider', 'invalid_openai_endpoint', 'invalid_openai_model'].includes(err.message)
+    const error = ['invalid_provider', 'invalid_openai_endpoint', 'invalid_openai_model', 'invalid_openai_reasoning_effort'].includes(err.message)
       ? err.message : 'invalid_translate_config';
     return { ok: false, translatedText: '', provider: '', modelUsed: '', cached: false, latencyMs: 0, fallbackReason: '', error };
   }
@@ -760,6 +975,7 @@ async function translateText({
     provider: mergedConfig.provider,
     endpoint: mergedConfig.provider === OPENAI_PROVIDER ? openAiEndpoint(mergedConfig.openaiBaseUrl) : '',
     modelChain,
+    reasoningEffort: mergedConfig.provider === OPENAI_PROVIDER ? (mergedConfig.openaiReasoningEffort || '') : '',
     targetLang: normalizedLang,
     scene: normalizedScene,
     customPrompt: mergedConfig.customPrompt || '',
@@ -808,11 +1024,18 @@ async function translateText({
 
 module.exports = {
   AI_TRANSLATE_MODELS,
+  OPENAI_REASONING_EFFORTS,
   DEFAULT_AI_TRANSLATE_CONFIG,
   MAX_TRANSLATE_TEXT_LEN,
+  MAX_OPENAI_MODELS_RESPONSE_BYTES,
   TRANSLATE_CACHE_MAX,
   resolveAiTranslateDataDir,
   getAiTranslateConfigPath,
+  normalizeOpenAiBaseUrl,
+  openAiApiBase,
+  openAiEndpoint,
+  openAiModelsEndpoint,
+  sanitizeOpenAiReasoningEffort,
   sanitizeAiTranslateConfig,
   readAiTranslateConfig,
   writeAiTranslateConfig,
@@ -822,6 +1045,7 @@ module.exports = {
   buildModelChain,
   buildTranslationPrompt,
   clearTranslateCache,
+  fetchOpenAiModels,
   translateText,
   splitTextForGoogleGtx,
 };

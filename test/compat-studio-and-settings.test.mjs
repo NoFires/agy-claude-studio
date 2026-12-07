@@ -1178,7 +1178,7 @@ test('Studio custom provider: edit locally, test the current draft, save and exp
   assert.equal(outbound.length, 0);
 
   await click('Test');
-  const keylessPayload = { provider: 'openai-compatible', customPrompt: '', openaiBaseUrl: 'http://127.0.0.1:8000/v1/', openaiModel: 'example/index:local' };
+  const keylessPayload = { provider: 'openai-compatible', customPrompt: '', openaiBaseUrl: 'http://127.0.0.1:8000/v1/', openaiModel: 'example/index:local', openaiReasoningEffort: '' };
   assert.deepEqual(calls.at(-1), { name: 'test', payload: keylessPayload });
   assert.equal(outbound.length, 1);
   assert.equal(outbound[0].url, 'http://127.0.0.1:8000/v1/chat/completions');
@@ -1214,7 +1214,7 @@ test('Studio custom provider: edit locally, test the current draft, save and exp
   assert.equal(byId('ai-tr-api-key').value, '');
   assert.equal(byId('ai-tr-custom-model'), undefined);
   await click('Save');
-  for (const prop of ['openaiApiKey', 'openaiModel', 'openaiBaseUrl', 'apiKey']) {
+  for (const prop of ['openaiApiKey', 'openaiModel', 'openaiBaseUrl', 'openaiReasoningEffort', 'apiKey']) {
     assert.equal(prop in calls.at(-1).payload, false);
   }
   assert.equal(outbound.length, 1, 'Only the explicit Test click contacted a provider');
