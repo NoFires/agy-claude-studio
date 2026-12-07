@@ -796,11 +796,13 @@
   // ── Usage Rollup Store (Incremental localStorage cache + live refresh) ──
   const usageRecords = new Map(); // cascadeId -> record
   const deferredUsage = new Map(); // id -> { version, retryAt }; never a synthetic zero record
-  const HOME_NO_READ = Symbol('no eligible Home trajectory read');
   let homeVisitUsed = 0;
   let homeVisitEpoch = 0;
   let usageLoading = false;
   let usageHasData = false;
+  let usageCacheDirty = false;
+  let usageRevision = 0;
+  let historySync = null;
   let lastUsageFetchAt = 0;
   let bookPick = 0.07; // picks Alice / classic benchmark stably per home mount, refreshed on return
   let activeTab = 'overview';
@@ -821,10 +823,10 @@
   }
 
   function saveUsageCache() {
+    if (!usageCacheDirty) return;
     try {
-      const obj = {};
-      for (const [id, rec] of usageRecords.entries()) obj[id] = rec;
-      localStorage.setItem(STORAGE_USAGE_CACHE_KEY, JSON.stringify(obj));
+      localStorage.setItem(STORAGE_USAGE_CACHE_KEY, JSON.stringify(Object.fromEntries(usageRecords)));
+      usageCacheDirty = false;
     } catch {}
   }
 
@@ -836,6 +838,57 @@
     if (Number(rec.calls || 0) > 0) return true;
     return Boolean(rec.days && typeof rec.days === 'object' && Object.keys(rec.days).length > 0);
   }
+
+  function isCloudUsage(id, sum) {
+    return sum?.cloud === true || cloudOnlyCascadeIds.has(id);
+  }
+
+  function homeUsageVersion(id, sum) {
+    const cloud = isCloudUsage(id, sum);
+    const ts = sum.lastModifiedTime;
+    return [cloud ? '' : sum.stepCount, ts?.seconds != null ? ts.seconds + ':' + (ts.nanos || 0) : ts,
+      sum.status, cloud].join('|');
+  }
+
+  function isCurrentUsage(id, sum) {
+    const rec = usageRecords.get(id);
+    if (!rec) return false;
+    if (rec.homeVersion != null) return rec.homeVersion === homeUsageVersion(id, sum);
+    return rec.lastModifiedSec === Math.floor(timeSec(sum.lastModifiedTime)) &&
+      (isCloudUsage(id, sum) || (rec.summaryStepCount ?? rec.stepCount) === Number(sum.stepCount || 0));
+  }
+
+  function recordUsage(id, rec, sum) {
+    const previous = usageRecords.get(id);
+    if (!rec || (!hasHistoricalUsage(rec) && hasHistoricalUsage(previous))) return false;
+    if (sum) rec.homeVersion = homeUsageVersion(id, sum);
+    deferredUsage.delete(id);
+    if (rec.homeVersion !== previous?.homeVersion || rec.calls !== previous?.calls ||
+        JSON.stringify(rec) !== JSON.stringify(previous)) {
+      usageRecords.set(id, rec);
+      usageCacheDirty = true;
+      usageHasData = true;
+      usageRevision++;
+    }
+    return true;
+  }
+
+  function recordActiveUsage(id, rec, sum) {
+    if (recordUsage(id, rec, sum)) saveUsageCache();
+  }
+
+  function unwrapHomeSummary(raw) {
+    return raw?.summary && typeof raw.summary === 'object' ? raw.summary : raw;
+  }
+
+  function homeSummaries(state) {
+    return { ...state?.cascadeTrajectorySummaries, ...state?.trajectorySummaries?.summaries };
+  }
+
+  function isUnsyncedUsage(id, sum) {
+    return sum && !sum.annotations?.archived && !isCurrentUsage(id, sum);
+  }
+
   // Keep memory/localStorage bounded: only the most recently active deleted records survive.
   function pruneDeletedUsageRecords() {
     const deleted = [];
@@ -862,44 +915,50 @@
       last > 0 && Date.now() - last * 1000 <= HOME_FULL_MAX_AGE_MS;
   }
 
-  async function readHomeUsage(id, sum, h) {
-    const cloud = sum.cloud === true || cloudOnlyCascadeIds.has(id);
-    if (!cloud) {
-      const state = readProviderState(findCascadeAgentStateProvider(id));
-      const steps = freshLocalSteps(state, id, sum);
-      const complete = completeLocalPayload(state, steps, id);
-      if (complete) return usageCore.analyzeTrajectoryForUsage(complete, sum, id);
-      // The metadata RPC doesn't supply step timestamps. Keep the original step dates
-      // when available; don't collapse a multi-day history into its last modified day.
-      const meta = sum.trajectoryMetadata;
-      const sameHour = !sum.forkParentConversationId && !meta?.forkParentConversationId && !meta?.parentConversationId &&
-        !meta?.rootConversationId && sameUsageHour(sum.createdTime, sum.lastModifiedTime);
-      const mayReadLight = typeof h.svc?.getCascadeTrajectoryGeneratorMetadata === 'function' && (steps || sameHour);
-      if (mayReadLight) {
-        try {
-          const res = await h.svc.getCascadeTrajectoryGeneratorMetadata({ cascadeId: id });
-          const body = res?.response || res;
-          const gm = body?.generatorMetadata;
-          if (Array.isArray(gm) && gm.length && !body.nextPageToken &&
-              (!steps || gm.every((row) => Array.isArray(row?.stepIndices) && row.stepIndices.length &&
-                row.stepIndices.every((i) => steps[i]?.metadata?.createdAt)))) {
-            const rec = usageCore.analyzeTrajectoryForUsage({ trajectory: { cascadeId: id, steps: steps || [], generatorMetadata: gm } }, sum, id);
-            if (rec?.calls > 0) return rec;
-          }
-        } catch { /* Capability absent/unusable: small local fallback only. */ }
-      }
-      // A failed lightweight read may recover without any summary version change.
-      if (!mayReadFullOnHome(sum)) return mayReadLight ? null : HOME_NO_READ;
+  function planHomeRead(id, sum, h, manual = false) {
+    const cloud = isCloudUsage(id, sum);
+    if (cloud) return { cloud };
+    const state = readProviderState(findCascadeAgentStateProvider(id));
+    const steps = freshLocalSteps(state, id, sum);
+    const complete = completeLocalPayload(state, steps, id);
+    if (complete) return { complete };
+    // Metadata alone has no step timestamps. Use it only with complete step dates
+    // or when the summary dates place all usage within one hour.
+    const meta = sum.trajectoryMetadata;
+    const sameHour = !sum.forkParentConversationId && !meta?.forkParentConversationId && !meta?.parentConversationId &&
+      !meta?.rootConversationId && sameUsageHour(sum.createdTime, sum.lastModifiedTime);
+    const light = typeof h.svc?.getCascadeTrajectoryGeneratorMetadata === 'function' && (steps || sameHour);
+    return light || manual || mayReadFullOnHome(sum) ? { light, manual, steps } : null;
+  }
+
+  async function readHomeUsage(id, sum, h, plan, shouldContinue) {
+    const { cloud, complete, light, manual, steps } = plan;
+    if (complete) return usageCore.analyzeTrajectoryForUsage(complete, sum, id);
+    if (light) {
+      try {
+        const res = await h.svc.getCascadeTrajectoryGeneratorMetadata({ cascadeId: id });
+        if (!shouldContinue()) return null;
+        const body = res?.response || res;
+        const gm = body?.generatorMetadata;
+        if (Array.isArray(gm) && gm.length && !body.nextPageToken &&
+            (!steps || gm.every((row) => Array.isArray(row?.stepIndices) && row.stepIndices.length &&
+              row.stepIndices.every((i) => steps[i]?.metadata?.createdAt)))) {
+          const rec = usageCore.analyzeTrajectoryForUsage({ trajectory: { cascadeId: id, steps: steps || [], generatorMetadata: gm } }, sum, id);
+          if (rec?.calls > 0) return rec;
+        }
+      } catch { /* Retry later or fall back to an eligible full read. */ }
     }
-    const res = await resolveTrajectoryPayload(id, sum, h, { allowTempStream: cloud, timeoutMs: 2500 });
+    if (!shouldContinue() || (!cloud && !manual && !mayReadFullOnHome(sum))) return null;
+    const res = await resolveTrajectoryPayload(id, sum, h, { allowTempStream: Boolean(cloud), timeoutMs: 2500 });
+    if (!shouldContinue()) return null;
     const t = res?.response?.trajectory || res?.trajectory || res;
     if (!(Array.isArray(t?.steps) && t.steps.length) && !(Array.isArray(t?.generatorMetadata) && t.generatorMetadata.length)) return null;
     const rec = usageCore.analyzeTrajectoryForUsage(res, sum, id);
-    return cloud && !hasHistoricalUsage(rec) ? null : rec;
+    return isCloudUsage(id, sum) && !hasHistoricalUsage(rec) ? null : rec;
   }
 
   async function refreshUsageRollup(force = false) {
-    if (runtime.destroyed || usageLoading) return;
+    if (runtime.destroyed || usageLoading || historySync) return;
     const h = ensureHooks();
     if (!h) return;
     if (force) homeVisitUsed = 0;
@@ -909,39 +968,28 @@
     const visit = homeVisitEpoch;
     const now = Date.now();
     if (!force && usageHasData && now - lastUsageFetchAt < 15000) return;
-    const stRollup = h.store.getState();
-    const sums = { ...(stRollup.cascadeTrajectorySummaries || {}), ...(stRollup.trajectorySummaries?.summaries || {}) };
-    const entries = Object.entries(sums).filter(([, s]) => !!s);
+    const entries = Object.entries(homeSummaries(h.store.getState())).filter(([, s]) => !!s);
     if (entries.length === 0) {
       usageHasData = true;
       renderHomePanel();
       return;
     }
 
-    const staleIds = [];
+    const staleEntries = [];
     const presentIds = new Set();
     for (const [id, raw] of entries) {
       presentIds.add(id);
-      const sum = raw.summary && typeof raw.summary === 'object' ? raw.summary : raw;
-      const stepCount = Number(sum.stepCount || 0);
-      const lastModSec = Math.floor(
-        typeof usageCore?.tsSec === 'function' ? usageCore.tsSec(sum.lastModifiedTime) : Number(sum.lastModifiedTime?.seconds || 0)
-      );
-      const cached = usageRecords.get(id);
-      const cachedSumSteps = cached && cached.summaryStepCount !== undefined ? cached.summaryStepCount : cached?.stepCount;
-      const isCloudSum = Boolean(sum.cloud === true || cloudOnlyCascadeIds.has(id));
-      const ts = sum.lastModifiedTime;
-      const version = [isCloudSum ? '' : sum.stepCount, ts?.seconds != null ? ts.seconds + ':' + (ts.nanos || 0) : ts,
-        sum.status, isCloudSum].join('|');
-      const sameVersion = cached && (cached.homeVersion != null ? cached.homeVersion === version :
-        cached.lastModifiedSec === lastModSec && (isCloudSum || cachedSumSteps === stepCount));
-      if (sameVersion) {
+      const sum = unwrapHomeSummary(raw);
+      if (isCurrentUsage(id, sum)) {
         deferredUsage.delete(id);
         continue;
       }
       if (sum.annotations?.archived) continue;
+      const version = homeUsageVersion(id, sum);
       const deferred = deferredUsage.get(id);
-      if (force || deferred?.version !== version || now >= deferred.retryAt) staleIds.push([id, sum, lastModSec, version]);
+      if (force || deferred?.version !== version || now >= deferred.retryAt) {
+        staleEntries.push([id, version, timeSec(sum.lastModifiedTime)]);
+      }
     }
     for (const id of deferredUsage.keys()) {
       if (!presentIds.has(id)) deferredUsage.delete(id);
@@ -970,8 +1018,12 @@
     pruneDeletedUsageRecords();
     if (usageRecords.size !== sizeBeforePrune) deletedStateMutated = true;
 
-    if (staleIds.length === 0 || homeVisitUsed >= HOME_VISIT_BUDGET) {
-      if (deletedStateMutated) saveUsageCache();
+    if (deletedStateMutated) {
+      usageCacheDirty = true;
+      usageRevision++;
+    }
+    if (staleEntries.length === 0 || homeVisitUsed >= HOME_VISIT_BUDGET) {
+      saveUsageCache();
       usageHasData = true;
       lastUsageFetchAt = now;
       renderHomePanel();
@@ -983,26 +1035,21 @@
     try {
       // Newest first, finite work on each visit. Do not drain an entire account in
       // batches; only a new visit or an explicit forced refresh opens a fresh budget.
-      staleIds.sort((a, b) => b[2] - a[2]);
-      const work = staleIds.slice(0, HOME_VISIT_BUDGET - homeVisitUsed);
-      for (let i = 0; i < work.length && !runtime.destroyed && !document.hidden && (!home || home.isConnected); i += HOME_BATCH_SIZE) {
-        if (visit !== homeVisitEpoch) break;
-        const batch = work.slice(i, i + HOME_BATCH_SIZE);
+      staleEntries.sort((a, b) => b[2] - a[2]);
+      for (let i = 0; i < staleEntries.length && homeVisitUsed < HOME_VISIT_BUDGET && !historySync &&
+          !runtime.destroyed && !document.hidden && (!home || home.isConnected) && visit === homeVisitEpoch;) {
+        const batch = [];
+        const limit = Math.min(HOME_BATCH_SIZE, HOME_VISIT_BUDGET - homeVisitUsed);
+        while (i < staleEntries.length && batch.length < limit) {
+          const [id, version] = staleEntries[i++];
+          const current = currentHomeSummary(h.store, id);
+          if (!isUnsyncedUsage(id, current) || homeUsageVersion(id, current) !== version) continue;
+          const plan = planHomeRead(id, current, h);
+          if (plan) batch.push([id, current, plan]);
+          else deferredUsage.set(id, { version, retryAt: Infinity });
+        }
         homeVisitUsed += batch.length;
-        await Promise.all(batch.map(async ([id, sum, , version]) => {
-          let rec;
-          try {
-            rec = await readHomeUsage(id, sum, h);
-            if (runtime.destroyed) return;
-            if (rec && rec !== HOME_NO_READ && (hasHistoricalUsage(rec) || !hasHistoricalUsage(usageRecords.get(id)))) {
-              rec.homeVersion = version;
-              usageRecords.set(id, rec);
-              deferredUsage.delete(id);
-              return;
-            }
-          } catch {}
-          deferredUsage.set(id, { version, retryAt: rec === HOME_NO_READ ? Infinity : Date.now() + 300000 });
-        }));
+        await Promise.all(batch.map(([id, sum, plan]) => updateHomeUsage(id, sum, h, plan)));
       }
       if (!runtime.destroyed) {
         usageHasData = true;
@@ -1011,7 +1058,97 @@
       }
     } finally {
       usageLoading = false;
-      if (!runtime.destroyed) renderHomePanel();
+      if (historySync) void runHistorySync(historySync);
+      else if (!runtime.destroyed) renderHomePanel();
+    }
+  }
+
+  function currentHomeSummary(store, id) {
+    const state = store.getState();
+    const primary = state.trajectorySummaries?.summaries;
+    const raw = primary && Object.hasOwn(primary, id) ? primary[id] : state.cascadeTrajectorySummaries?.[id];
+    return unwrapHomeSummary(raw);
+  }
+
+  async function updateHomeUsage(id, sum, h, plan, canContinue = () => !runtime.destroyed) {
+    const previous = usageRecords.get(id);
+    const isCurrent = () => {
+      if (!canContinue() || usageRecords.get(id) !== previous) return false;
+      const current = currentHomeSummary(h.store, id);
+      return current && !current.annotations?.archived && homeUsageVersion(id, current) === homeUsageVersion(id, sum);
+    };
+    try {
+      const rec = await readHomeUsage(id, sum, h, plan, isCurrent);
+      if (!isCurrent() || recordUsage(id, rec, sum)) return;
+    } catch {
+      if (!isCurrent()) return;
+    }
+    deferredUsage.set(id, { version: homeUsageVersion(id, sum), retryAt: Date.now() + 300000 });
+  }
+
+  function canSyncHistory(job) {
+    return !job.stopped && !runtime.destroyed && !document.hidden && wasHero &&
+      runtime.cfg.homeLayout === 'studio' && job.panel === panelEl && job.panel.isConnected &&
+      Boolean(document.querySelector('.agy-home')?.querySelector('[data-testid="home-greeting"]'));
+  }
+
+  function onHistoryVisibilityChange() {
+    if (document.hidden) stopHistorySync();
+  }
+
+  function stopHistorySync() {
+    if (!historySync || historySync.stopped) return;
+    historySync.stopped = true;
+    document.removeEventListener('visibilitychange', onHistoryVisibilityChange);
+    saveUsageCache();
+  }
+
+  function toggleHistorySync() {
+    if (historySync) {
+      stopHistorySync();
+      renderHomePanel();
+      return;
+    }
+    const h = ensureHooks();
+    if (!h || !panelEl) return;
+    const job = { h, panel: panelEl, done: 0, total: 0, stopped: false };
+    if (!canSyncHistory(job)) return;
+    historySync = job;
+    document.addEventListener('visibilitychange', onHistoryVisibilityChange);
+    // A click during a passive batch hands off after that batch finishes.
+    if (usageLoading) renderHomePanel();
+    else void runHistorySync(job);
+  }
+
+  async function runHistorySync(job) {
+    const canContinue = () => canSyncHistory(job);
+    try {
+      if (!canContinue()) return;
+      const { h } = job;
+      const work = [];
+      for (const [id, raw] of Object.entries(homeSummaries(h.store.getState()))) {
+        const sum = unwrapHomeSummary(raw);
+        if (isUnsyncedUsage(id, sum)) work.push([id, timeSec(sum.lastModifiedTime)]);
+      }
+      work.sort((a, b) => b[1] - a[1]);
+      job.total = work.length;
+      for (const [id] of work) {
+        renderHomePanel();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!canContinue()) break;
+        const sum = currentHomeSummary(h.store, id);
+        if (isUnsyncedUsage(id, sum)) {
+          await updateHomeUsage(id, sum, h, planHomeRead(id, sum, h, true), canContinue);
+          saveUsageCache();
+        }
+        job.done++;
+        if (!canContinue()) break;
+      }
+    } finally {
+      stopHistorySync();
+      saveUsageCache();
+      historySync = null;
+      if (!runtime.destroyed && wasHero && job.panel === panelEl && job.panel.isConnected) renderHomePanel();
     }
   }
 
@@ -1023,6 +1160,7 @@
     const entering = inHero && !wasHero;
     if (inHero !== wasHero) homeVisitEpoch++;
     wasHero = inHero;
+    if (!inHero) stopHistorySync();
     if (entering) {
       homeVisitUsed = 0;
       lastUsageFetchAt = 0;
@@ -1070,6 +1208,7 @@
   let panelSeat = null;
   let panelEl = null;
   let heatTipEl = null;
+  let unsyncedCountCache = null;
   let modelColours = usageCore.createHomeModelColours();
 
   function ensurePanelSeat() {
@@ -1098,6 +1237,7 @@
   }
 
   function unmountPanelSeat() {
+    stopHistorySync();
     if (panelSeat && panelSeat.parentElement) panelSeat.parentElement.removeChild(panelSeat);
     panelSeat = null;
     panelEl = null;
@@ -1127,6 +1267,21 @@
     if (heatTipEl) heatTipEl.removeAttribute('data-shown');
   }
 
+  function countUnsyncedUsage() {
+    const state = cachedStore?.getState();
+    const primary = state?.trajectorySummaries?.summaries;
+    const fallback = state?.cascadeTrajectorySummaries;
+    const revision = usageRevision;
+    const cloudCount = cloudOnlyCascadeIds.size;
+    if (unsyncedCountCache && unsyncedCountCache.primary === primary && unsyncedCountCache.fallback === fallback &&
+        unsyncedCountCache.revision === revision &&
+        unsyncedCountCache.cloudCount === cloudCount) return unsyncedCountCache.count;
+    const count = Object.entries(homeSummaries(state)).filter(([id, raw]) =>
+      isUnsyncedUsage(id, unwrapHomeSummary(raw))).length;
+    unsyncedCountCache = { primary, fallback, revision, cloudCount, count };
+    return count;
+  }
+
   function renderHomePanel(force = false) {
     const panel = ensurePanelSeat();
     if (!panel) return;
@@ -1134,13 +1289,18 @@
     const ui = uiText(lang);
     const skeleton = !usageHasData && usageLoading;
     const data = usageCore.aggregateUsageRollup(Array.from(usageRecords.values()), activeRange, bookPick, lang);
+    const unsynced = historySync ? 0 : countUnsyncedUsage();
+    const progress = historySync?.total ? `${historySync.done}/${historySync.total}` : '';
     const renderKey = [
       lang,
       activeTab,
       activeRange,
       modelsExpanded ? '1' : '0',
       skeleton ? 'skel' : 'ready',
+      usageRevision,
       usageRecords.size,
+      unsynced,
+      historySync ? (historySync.stopped ? 'stopping' : progress || 'starting') : '',
       data.sessions,
       data.calls,
       data.tokens,
@@ -1151,6 +1311,8 @@
     if (!force && renderKey === lastPanelRenderKey && panel.childElementCount > 0) return;
     lastPanelRenderKey = renderKey;
 
+    const syncWasFocused = document.activeElement?.classList?.contains('ag-cs-home-history-sync') &&
+      panel.contains(document.activeElement);
     panel.innerHTML = '';
 
     // Header: Tabs + Range Pills
@@ -1193,8 +1355,26 @@
     }
 
     head.appendChild(tabs);
+    let syncButton;
+    if (unsynced || historySync) {
+      const btn = syncButton = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ag-cs-home-history-sync';
+      const label = historySync
+        ? (historySync.stopped ? ui.historySyncStopping || 'Pausing…' : ui.historySyncPause || 'Pause sync')
+        : ui.historySyncStart || 'Sync history';
+      const detail = historySync ? progress : String(unsynced);
+      btn.textContent = detail ? `${label} (${detail})` : label;
+      btn.title = historySync ? btn.textContent :
+        (ui.historySyncIncomplete || 'Usage history is incomplete ({count} conversations remaining).').replace('{count}', detail);
+      btn.setAttribute('aria-label', historySync ? btn.textContent : `${label}. ${btn.title}`);
+      btn.disabled = Boolean(historySync?.stopped);
+      btn.addEventListener('click', toggleHistorySync);
+      head.appendChild(btn);
+    }
     head.appendChild(ranges);
     panel.appendChild(head);
+    if (syncWasFocused) syncButton?.focus({ preventScroll: true });
 
     if (activeTab === 'overview') {
       // 3x2 KPI grid
@@ -1605,7 +1785,7 @@
     cloudOnlyCascadeIds, MAX_HOME_FULL_STEPS, sameCascadeId, ensureHooks, findCascadeAgentStateProvider,
     unwatchAllAgentStateProviders, watchAgentStateProvider, resolveTrajectoryPayload,
     findHomeRoot, findHomeGreeting, isHomeComposer, isHostViewHidden, pickPrimaryComposer,
-    normalizeCascadeId, resolveCascadeId, usageRecords, saveUsageCache, refreshUsageRollup,
+    normalizeCascadeId, resolveCascadeId, usageRecords, recordActiveUsage, refreshUsageRollup,
     syncGreeting, restoreGreetings, unmountPanelSeat, renderHomePanel, motionReduced,
     unmountRipple, syncRipple,
     get cachedSvc() { return cachedSvc; },

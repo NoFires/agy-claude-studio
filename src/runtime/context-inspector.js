@@ -5,7 +5,7 @@
   const {
     usageCore, setTimeout, clearTimeout, getLang, uiText, fmtBucketReset, cloudOnlyCascadeIds, MAX_HOME_FULL_STEPS,
     ensureHooks, findCascadeAgentStateProvider, watchAgentStateProvider,
-    resolveTrajectoryPayload, resolveCascadeId, usageRecords, saveUsageCache,
+    resolveTrajectoryPayload, resolveCascadeId, recordActiveUsage,
     MAX_ACTIVE_TRAJ_CACHE, MAX_SUBAGENT_TRAJ_CACHE, activeTrajCache, subagentTrajCache,
     pruneMapCache, knownModelMaxCtx, expandedHudGroups, normalizeModelCtxKey,
     getKnownMaxContextForCard, createEmptyConvoData, closeContextPopover, formatCompactK,
@@ -982,10 +982,7 @@
         if (res && analyzed && analyzed.calls > 0 && typeof usageCore.analyzeTrajectoryForUsage === 'function') {
           try {
             const rec = usageCore.analyzeTrajectoryForUsage(res, sum, cascadeId);
-            if (rec) {
-              usageRecords.set(cascadeId, rec);
-              if (isCloud || cloudOnlyCascadeIds.has(cascadeId)) saveUsageCache();
-            }
+            recordActiveUsage(cascadeId, rec, sumEntry ? sum : undefined);
           } catch {}
         }
 

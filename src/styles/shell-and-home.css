@@ -241,9 +241,10 @@ html[data-ag-cs-style][data-ag-cs-home="classic"] :is(.agy-home, .agy-sheet[data
 
 .ag-cs-home-panel-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 4px 12px;
 }
 
 .ag-cs-home-tabs,
@@ -255,6 +256,7 @@ html[data-ag-cs-style][data-ag-cs-home="classic"] :is(.agy-home, .agy-sheet[data
 
 .ag-cs-home-tab,
 .ag-cs-home-range,
+.ag-cs-home-history-sync,
 .ag-cs-home-models-more {
   appearance: none;
   margin: 0;
@@ -269,15 +271,28 @@ html[data-ag-cs-style][data-ag-cs-home="classic"] :is(.agy-home, .agy-sheet[data
 }
 
 .ag-cs-home-tab,
-.ag-cs-home-range {
+.ag-cs-home-range,
+.ag-cs-home-history-sync {
   padding: 2px 8px;
   border-radius: 5px;
 }
 
 .ag-cs-home-tab:hover:not([data-active]),
-.ag-cs-home-range:hover:not([data-active]) {
+.ag-cs-home-range:hover:not([data-active]),
+.ag-cs-home-history-sync:hover:not(:disabled) {
   background: var(--ag-cs-hover-wash);
   color: var(--foreground);
+}
+
+.ag-cs-home-history-sync {
+  margin-left: auto;
+  background: var(--ag-cs-tile-bg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ag-cs-home-history-sync:disabled {
+  cursor: default;
 }
 
 .ag-cs-home-tab[data-active],
