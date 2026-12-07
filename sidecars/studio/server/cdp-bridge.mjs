@@ -213,16 +213,26 @@ async function getLiveTasksCdpFallback(cdpClient = cdp) {
         const snap = await sess.evaluate(
           `(() => {
             const title = (document.title || '').replace(/\\s*-\\s*Antigravity$/i, '').trim() || 'Antigravity';
-            const stopBtn = document.querySelector('.surface-composer-card button[aria-label*="取消"], .surface-composer-card button[aria-label*="Cancel"], .surface-composer-card button[aria-label*="Stop"]');
-            const isRunning = Boolean(stopBtn && stopBtn.offsetParent !== null);
-            const rows = Array.from(document.querySelectorAll('[data-testid="conversation-row-sidebar"]')).slice(0, 5).map((r, i) => {
+            const stopButtons = document.querySelectorAll([
+              '.surface-composer-card button[data-testid="input-cancel-button"]:not(:disabled)',
+              '.surface-composer-card button[data-testid="stop-button"]:not(:disabled)',
+              '.surface-composer-card button[aria-label*="取消"]:not(:disabled)',
+              '.surface-composer-card button[aria-label*="Cancel"]:not(:disabled)',
+              '.surface-composer-card button[aria-label*="Stop"]:not(:disabled)',
+            ].join(', '));
+            const isRunning = Array.from(stopButtons).some(btn => btn.offsetParent !== null &&
+              !btn.closest('[hidden], [aria-hidden="true"], [data-testid="subagent-tab-conversation"], [data-testid="side-panel-v2"]'));
+            const activeId = location.pathname.split('/c/')[1]?.split('/')[0] || '';
+            const rows = Array.from(document.querySelectorAll('[data-testid="conversation-row-sidebar"]')).map((r, i) => {
               // As in the host's forked-title UI, read the title span, never the row's flattened
               // text (which joins sibling shortcut and age labels with no intervening whitespace).
               const label = r.querySelector('[data-testid="conversation-title"]') || r.querySelector('span.truncate');
               const timeLabel = r.querySelector('time')?.textContent.trim() || '';
-              const spinning = Boolean(r.querySelector('.animate-spin, [data-running="true"], svg.animate-spin'));
+              const spinning = Boolean(r.querySelector(
+                '.animate-spin, [data-running="true"], svg.animate-spin, [data-testid="status-loading-spinner"], [data-agent-state-dot]'
+              ));
               return {
-                id: 'dom_' + i,
+                id: r.getAttribute('data-cascade-id') || 'dom_' + i,
                 title: label?.textContent.trim() || 'Conversation',
                 timeLabel,
                 runState: spinning ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE',
@@ -230,10 +240,14 @@ async function getLiveTasksCdpFallback(cdpClient = cdp) {
                 subagentCount: 0,
               };
             });
-            const running = rows.filter(r => r.runState === 'RUN_STATE_RUNNING');
-            if (isRunning && !running.length) {
-              running.push({ id: 'active_window', title, runState: 'RUN_STATE_RUNNING', updateTime: new Date().toISOString(), subagentCount: 0 });
+            if (isRunning) {
+              const matchesTitle = (r) => r.title === title && title !== 'Antigravity' && (!activeId || r.id.startsWith('dom_'));
+              const activeRow = rows.find(r => r.id === activeId) ||
+                rows.find(r => r.runState === 'RUN_STATE_RUNNING' && matchesTitle(r)) || rows.find(matchesTitle);
+              if (activeRow) activeRow.runState = 'RUN_STATE_RUNNING';
+              else rows.push({ id: activeId || 'active_window', title, runState: 'RUN_STATE_RUNNING', updateTime: new Date().toISOString(), subagentCount: 0 });
             }
+            const running = rows.filter(r => r.runState === 'RUN_STATE_RUNNING');
             const recent = rows.filter(r => r.runState !== 'RUN_STATE_RUNNING').slice(0, 3);
             return { ok: true, available: true, source: 'cdp', running, recent, checkedAt: new Date().toISOString() };
           })()`,

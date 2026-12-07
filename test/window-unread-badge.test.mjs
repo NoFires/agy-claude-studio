@@ -128,6 +128,38 @@ test('primary overrides fallback, wrapped entries, hidden-but-focused, and stabl
   assert.equal(f.document.title, '(7) Native');
 });
 
+test('unread increments only for parent completion after every active-child flag clears', () => {
+  const children = {
+    helper: { trajectoryMetadata: { parentConversationId: 'main' } },
+    worker: { trajectoryMetadata: { subagentSpec: { typeName: 'worker' } } },
+    explicitBtw: { isSideQuestion: true },
+    indexedBtw: {},
+    titledBtw: {},
+  };
+  const snapshot = (childStatus, main) => {
+    const summaries = Object.fromEntries(Object.entries(children).map(([id, child]) => [id, status(childStatus, child)]));
+    return {
+      ...primary({ ...summaries, main }),
+      cascadeTrajectorySummaries: {
+        main: { annotations: { sideQuestionCascadeIds: ['indexedBtw'] } },
+        other: { summary: { annotations: { sideQuestionTitles: { titledBtw: 'Are we done?' } } } },
+      },
+    };
+  };
+  const f = fixture(snapshot(2, status(2)));
+  for (const flag of [{ hasRunningSubagents: true }, { hasActiveChildren: true }, { notFullyIdle: true }, { fullyIdle: false }]) {
+    f.dispatch(snapshot(1, status(1, flag)));
+    assert.equal(f.document.title, '(7) Native');
+  }
+  f.dispatch(snapshot(1, status(1)));
+  assert.equal(f.document.title, '(1) (7) Native');
+
+  // The first snapshot can already have an idle root while its worker is still active.
+  const idleRoot = fixture(snapshot(2, status(1, { hasRunningSubagents: true })));
+  idleRoot.dispatch(snapshot(1, status(1)));
+  assert.equal(idleRoot.document.title, '(1) (7) Native');
+});
+
 test('follows native title replacement and text edits; disable/re-enable, orphan sweep and remove retain host title', () => {
   const f = fixture(primary({ a: status(2) }));
   const native = f.document.head.firstChild.firstChild;

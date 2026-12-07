@@ -200,7 +200,7 @@ flowchart TD
 - `sidecars/studio/server/updater.mjs` — 检查 GitHub Release、执行在线自更新与 `requiresBackendRestart` 判定。
 - `sidecars/studio/server/sync-apis.mjs` — 词库包同步/重置、翻译保护名单同步与元素周期表更新 API。
 - `sidecars/studio/server/integrations.mjs` — 脚本工具箱 CRUD/执行、手机推送与思考链 AI 翻译配置及测试 API。
-- `sidecars/studio/server/live-tasks.mjs` — 当前会话与后台活跃任务聚合 API。
+- `sidecars/studio/server/live-tasks.mjs` — 当前会话与后台活跃任务聚合 API。会话列表与 Language Server 轨迹摘要合并，列表不可用时由摘要继续提供任务和子代理，两路 RPC 均不可用时回退到 CDP。
 - `sidecars/studio/server/workspace-git.mjs` — 工作区 Git 分支、状态与变更读取。
 - `sidecars/studio/server/file-menu.mjs` — Node 守护与 Sidecar POST 共用的文件菜单服务：按宿主工作区或已安装插件目录授权；固定工具发现与原生打开 / 复制。
 - `sidecars/studio/server/workspace-inspector.mjs` — 对话工作区检查器、文件打开与环境操作 API。

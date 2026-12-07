@@ -6,6 +6,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { queryHostSideQuestions } from '../sidecars/studio/server/cdp-bridge.mjs';
 import { getConversationInspectorApi } from '../sidecars/studio/server/workspace-inspector.mjs';
+import { matchesSelector } from './helpers/mock-dom.mjs';
 
 const A = 'aaaaaaaa-1111', B = 'bbbbbbbb-2222';
 const noop = () => {};
@@ -32,6 +33,80 @@ test('unscoped CDP reads use the focused window, never the window with the busie
   assert.equal((await read()).unbound, true);
   hosts[1].focused = false;
   assert.equal((await read()).ok, false, 'ambiguous windows must not elect any background chat');
+});
+
+test('renderer DOM activity uses visible enabled buttons in the matching or main composer', () => {
+  const module = { exports: {} };
+  const document = { defaultView: { navigator: { userAgent: 'Chromium' } } };
+  const nodes = [];
+  function node(tag, attrs, parentElement = null) {
+    const el = {
+      nodeType: 1, tagName: tag.toUpperCase(), attrs, parentElement, offsetParent: {},
+      get disabled() { return this.hasAttribute('disabled'); },
+      getAttribute(key) { return this.attrs[key] ?? null; },
+      hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
+      matches(selector) {
+        if (selector === ':disabled') return this.disabled;
+        return matchesSelector(this, selector.replaceAll(':not(:disabled)', '')) && !this.disabled;
+      },
+      closest(selector) {
+        for (let cur = this; cur; cur = cur.parentElement) {
+          if (matchesSelector(cur, selector)) return cur;
+        }
+        return null;
+      },
+      querySelectorAll(selector) { return nodes.filter((child) => child !== this && child.closest(selector) === child &&
+        ancestors(child).includes(this)); },
+    };
+    nodes.push(el);
+    return el;
+  }
+  function ancestors(el) {
+    const parents = [];
+    for (let parent = el.parentElement; parent; parent = parent.parentElement) parents.push(parent);
+    return parents;
+  }
+  document.querySelectorAll = (sel) => nodes.filter((el) => matchesSelector(el, sel));
+  const testId = (id, extra = {}) => ({ 'data-testid': id, ...extra });
+  const view = (id) => node('div', testId('conversation-view', { 'data-cascade-id': id }));
+  const input = (parent, extra) => node('div', testId('agent-input-box', extra), parent);
+  const main = view(A);
+  const other = view(B);
+  node('div', testId('agent-response'), other);
+  const panel = node('div', testId('running-items-panel'), other);
+  panel.className = 'grid-rows-[1fr]';
+  const mainBox = input(main);
+  const secondaryBox = input(node('div', testId('subagent-tab-conversation'), main));
+  const sideBox = input(node('div', testId('side-panel-v2'), main));
+  for (const box of [secondaryBox, sideBox, input(other), input(main, { 'data-cascade-id': B })]) {
+    node('button', testId('input-cancel-button'), box);
+  }
+  const stop = node('button', testId('input-cancel-button', { disabled: '' }), mainBox);
+  const orphan = node('button', testId('cancel-button'), input(null));
+  vm.runInNewContext(readFileSync(new URL('../src/runtime/context-inspector.js', import.meta.url), 'utf8'), { document, module });
+  const { getDomConvoSignal } = module.exports({ extractFiberTurnContainer: () => ({ container: { steps: [{ status: 2 }] } }) });
+  const running = (id = A) => getDomConvoSignal(id).domRunning;
+  assert.equal(running(), false, 'only the matching composer may signal activity when it exists');
+  assert.equal(running(B), true);
+  delete stop.attrs.disabled;
+  for (const attr of ['hidden', 'aria-hidden']) {
+    mainBox.attrs[attr] = attr === 'hidden' ? '' : 'true';
+    orphan.attrs.disabled = '';
+    assert.equal(running(), false);
+    delete mainBox.attrs[attr];
+  }
+  stop.offsetParent = null;
+  assert.equal(running(), false);
+  document.defaultView.navigator.userAgent = 'jsdom/26.0.0';
+  assert.equal(running(), true, 'jsdom does not compute offsetParent');
+  stop.attrs.disabled = '';
+  assert.equal(running(), false);
+  document.defaultView.navigator.userAgent = 'Chromium';
+  assert.equal(running('unrelated'), false, 'another view also cannot supply a running fiber or panel');
+  delete orphan.attrs.disabled;
+  assert.equal(running('request-with-legacy-composer'), true, 'main composer without an ID remains supported');
+  orphan.attrs['data-testid'] = 'stop-button';
+  assert.equal(running('request-with-legacy-composer'), true);
 });
 
 test('inspector never elects a running root; distinguishes a confirmed empty history from a failed or partial read', async t => {

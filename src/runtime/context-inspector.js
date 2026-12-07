@@ -670,20 +670,22 @@
   let lastUserSubmitAt = 0;
 
   function getDomConvoSignal(cascadeId) {
-    let cv = null;
-    if (cascadeId) {
-      const views = document.querySelectorAll('[data-testid="conversation-view"]');
-      for (const v of views) {
-        if (v.getAttribute('data-cascade-id') === cascadeId) {
-          cv = v;
-          break;
-        }
-      }
-      if (!cv && views.length > 0) cv = views[0];
-    } else {
-      cv = document.querySelector('[data-testid="conversation-view"]');
-    }
-    const resps = cv ? cv.querySelectorAll('[data-testid="agent-response"]') : [];
+    const hiddenSelector = '[hidden], [aria-hidden="true"]';
+    const secondarySelector = '[data-testid="subagent-tab-conversation"], [data-testid="side-panel-v2"]';
+    const nodeCascadeId = (node) => {
+      const id = node.closest?.('[data-cascade-id]')?.getAttribute('data-cascade-id');
+      return runtime.normalizeCascadeId?.(id) || id || '';
+    };
+    const inConvoScope = (node) => {
+      if (node.closest?.(hiddenSelector)) return false;
+      if (!cascadeId) return true;
+      if (node.closest?.(secondarySelector)) return false;
+      const id = nodeCascadeId(node);
+      return !id || id === cascadeId;
+    };
+    const views = Array.from(document.querySelectorAll('[data-testid="conversation-view"]')).filter(inConvoScope);
+    const cv = (cascadeId && views.find((v) => nodeCascadeId(v) === cascadeId)) || views[0];
+    const resps = cv ? Array.from(cv.querySelectorAll('[data-testid="agent-response"]')).filter(inConvoScope) : [];
     let fiberStepsLen = 0;
     let fiberRunning = false;
     if (resps.length > 0) {
@@ -704,32 +706,31 @@
     if (!domRunning) {
       const panels = document.querySelectorAll('[data-testid="running-items-panel"]');
       for (const p of panels) {
-        if (String(p.className || '').includes('grid-rows-[1fr]')) {
+        if (inConvoScope(p) && String(p.className || '').includes('grid-rows-[1fr]')) {
           domRunning = true;
           break;
         }
       }
     }
     if (!domRunning) {
-      const inputBoxes = document.querySelectorAll('[data-testid="agent-input-box"]');
-      for (const ib of inputBoxes) {
-        if (ib.querySelector('[data-testid="stop-button"], [data-testid="cancel-button"]')) {
-          domRunning = true;
-          break;
-        }
-        for (const btn of ib.querySelectorAll('button')) {
-          const aria = String(btn.getAttribute('aria-label') || '');
-          const tid = String(btn.getAttribute('data-testid') || '');
-          if (/stop|cancel|停止|取消/i.test(aria) || /stop|cancel/i.test(tid)) {
-            domRunning = true;
-            break;
-          }
-        }
-        if (domRunning) break;
-      }
+      const inputBoxes = Array.from(document.querySelectorAll('[data-testid="agent-input-box"]')).filter(inConvoScope);
+      const exactBoxes = cascadeId ? inputBoxes.filter((box) => nodeCascadeId(box) === cascadeId) : [];
+      const stopSelector = [
+        'button[data-testid="input-cancel-button"]:not(:disabled)',
+        'button[data-testid="stop-button"]:not(:disabled)',
+        'button[data-testid="cancel-button"]:not(:disabled)',
+      ].join(', ');
+      const hasLayout = !/\bjsdom\b/i.test(document.defaultView?.navigator?.userAgent || '');
+      domRunning = (exactBoxes.length ? exactBoxes : inputBoxes).some((box) =>
+        Array.from(box.querySelectorAll('button')).some((btn) =>
+          inConvoScope(btn) && !btn.disabled && !btn.matches?.(':disabled') &&
+          (!hasLayout || btn.offsetParent !== null) && btn.checkVisibility?.({ visibilityProperty: true }) !== false &&
+          (btn.matches?.(stopSelector) || /stop|cancel|停止|取消/i.test(btn.getAttribute('aria-label') || ''))
+        )
+      );
     }
     return {
-      // Running-items panels and stop buttons may describe a child or another pane.
+      // Panels and stop buttons are aggregate signals. Only parent steps contribute to parentDomSig.
       parentDomSig: `${resps.length}:${fiberStepsLen}:${fiberRunning ? 1 : 0}`,
       domSig: `${resps.length}:${fiberStepsLen}:${domRunning ? 1 : 0}`,
       domRunning,
