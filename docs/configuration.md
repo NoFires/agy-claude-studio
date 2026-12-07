@@ -66,7 +66,7 @@ The **Main conversations only** push setting (`suppressChildNotifications` in `n
 | `effortSliderStyle` | `'chatgpt'` \| `'claude'` \| `'off'` | `'chatgpt'` | 60fps 思考强度滑块（星云 / 5 行像素点阵 / 保留原生） / Effort slider style (`'off'` keeps native) |
 | `effortAccent` | `boolean` | `true` | 思考强度滑块色阶高亮 / Effort slider accent color scale |
 | `compactEnhance` | `boolean` | `true` | `/compact` 与 `/btw` 增强开关 / Enable `/compact` presets & `/btw` token swaps |
-| `compactPreset` | `'empty'` \| `'clean'` \| `'dev'` \| `'continue'` \| `'custom'` | `'clean'` | `/compact` 默认预设指令（仅填入输入框，不自动发送） / Default `/compact` preset |
+| `compactPreset` | `'empty'` \| `'clean'` \| `'dev'` \| `'continue'` \| `'handoff'` \| `'custom'` | `'clean'` | `/compact` 默认预设指令（仅填入输入框，不自动发送） / Default `/compact` preset |
 | `compactCustomText` | `string` | `''` | `compactPreset` 为 `'custom'` 时填入的自定义指令文本 / Custom `/compact` prompt text |
 | `fileLinkContextMenu` | `boolean` | `true` | 对话本地文件链接右键菜单（打开 / 资源管理器定位 / 复制路径） / Chat file-link right-click menu |
 | `imageContextMenu` | `boolean` | `false` | 对话图片右键菜单 / Chat image context menu |

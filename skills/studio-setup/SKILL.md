@@ -34,7 +34,7 @@ description: >-
    - `English（保持英文原版）` → `language: "en"`, `pluginPageTranslate: false`
 3. **想要开启哪些增强功能？（多选 `is_multi_select: true`，每个选项相互独立，不勾选即保持极简）**：
    - `(Recommended) 协作模式快捷开关 + 元素周期表选模型` → 勾选：`orchestratorSwitch: true`, `periodicSelector: true`；未勾选：`orchestratorSwitch: false`, `periodicSelector: false`
-   - `(Recommended) /compact 一键压缩预设（精简降噪）+ 独立三栏常驻侧栏与顶栏插件钉选` → 勾选：`compactPreset: "clean"`, `pinRightPane: "studio"`, `toolbarPluginPin: true`；未勾选：`compactPreset: "empty"`, `pinRightPane: "off"`, `toolbarPluginPin: false`
+   - `(Recommended) /compact 一键压缩预设（精简保留）+ 独立三栏常驻侧栏与顶栏插件钉选` → 勾选：`compactPreset: "clean"`, `pinRightPane: "studio"`, `toolbarPluginPin: true`；未勾选：`compactPreset: "empty"`, `pinRightPane: "off"`, `toolbarPluginPin: false`
    - `像素螃蟹 Clawd + 丝滑光标 + 首页波纹` → 勾选：`mascot: "crab"`, `smoothCaret: true`, `homeRipple: true`；未勾选：`mascot: "off"`, `smoothCaret: false`, `homeRipple: false`（即极简无装饰）
    - `任务完成时手机推送提醒（稍后引导配置）` → 勾选：标记待衔接 `studio-notify`
 
