@@ -717,6 +717,19 @@
     return `${Math.max(1, m)}m`;
   }
 
+  function fmtCompactResetTime(tsSeconds, nowSec) {
+    const now = typeof nowSec === 'number' ? nowSec : Date.now() / 1000;
+    const ts = Number(tsSeconds || 0);
+    const sec = ts - now;
+    if (!Number.isFinite(ts) || ts <= 0 || !Number.isFinite(sec) || sec <= 0) return '';
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    if (d > 0) return h > 0 ? `${d}d${h}h` : `${d}d`;
+    if (h > 0) return m > 0 ? `${h}h${m}m` : `${h}h`;
+    return `${Math.max(1, m)}m`;
+  }
+
   // Estimate tokens for live draft text in the input box
   function estimateTextTokens(text) {
     if (!text) return { tokens: 0, chars: 0, cjk: 0 };
@@ -2552,17 +2565,25 @@
     if (preferred && preferred.buckets.length > 0) {
       const b5h = preferred.buckets.find((b) => b.window === '5h') || null;
       const bWeek = preferred.buckets.find((b) => b.window === 'weekly') || preferred.buckets[0] || null;
-      const enabledPcts = preferred.buckets
-        .filter((b) => !b.disabled && typeof b.remainingPct === 'number')
-        .map((b) => b.remainingPct);
-      const anyPcts = preferred.buckets
-        .filter((b) => typeof b.remainingPct === 'number')
-        .map((b) => b.remainingPct);
-      const effectiveRemainingPct = enabledPcts.length
-        ? Math.min(...enabledPcts)
-        : anyPcts.length
-        ? Math.min(...anyPcts)
+      const numeric = preferred.buckets.filter((b) => typeof b.remainingPct === 'number');
+      const enabled = numeric.filter((b) => !b.disabled);
+      const candidates = enabled.length ? enabled : numeric;
+      const effectiveRemainingPct = candidates.length
+        ? Math.min(...candidates.map((b) => b.remainingPct))
         : matchedModel?.remainingPct ?? null;
+      let effectiveResetSeconds = 0;
+      if (Number.isFinite(effectiveRemainingPct)) {
+        if (preferred.isPerModelFallback) {
+          effectiveResetSeconds = bWeek?.resetSeconds || 0;
+        } else if (!candidates.length) {
+          effectiveResetSeconds = matchedModel?.resetSeconds || 0;
+        } else {
+          // A tied minimum only has a usable deadline if all its source buckets agree.
+          const sources = candidates.filter((b) => b.remainingPct === effectiveRemainingPct);
+          const reset = sources[0]?.resetSeconds || 0;
+          if (sources.every((b) => (b.resetSeconds || 0) === reset)) effectiveResetSeconds = reset;
+        }
+      }
 
       return {
         groupName: preferred.name,
@@ -2571,6 +2592,7 @@
         bWeek,
         buckets: preferred.buckets,
         effectiveRemainingPct,
+        effectiveResetSeconds,
         modelQuotaPct: matchedModel?.remainingPct ?? null,
       };
     }
@@ -2590,6 +2612,7 @@
         },
         buckets: [],
         effectiveRemainingPct: matchedModel.remainingPct,
+        effectiveResetSeconds: matchedModel.resetSeconds || 0,
         modelQuotaPct: matchedModel.remainingPct,
       };
     }
@@ -2783,6 +2806,7 @@
     fmtPct,
     fmtSec,
     fmtResetTime,
+    fmtCompactResetTime,
     estimateTextTokens,
     isUserTurnBoundary,
     extractUserPromptText,

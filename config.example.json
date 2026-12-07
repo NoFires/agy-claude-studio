@@ -22,6 +22,7 @@
   "hudTopBar": true,
   "hudTopBarMode": "remaining",
   "hudTopBarQuota": true,
+  "hudTopBarQuotaLabel": "window",
   "hudBottomBar": false,
   "hudRimProgress": false,
   "effortSliderStyle": "chatgpt",

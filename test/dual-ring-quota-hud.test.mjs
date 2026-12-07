@@ -68,8 +68,24 @@ test('absent, aliased, disabled, malformed and fallback buckets are never dual',
   assert.match(core.buildTelemetryReport({}, {}, null, single, 'en'), /Model Quota \(Test\): 5h 40\.0%\n/);
 });
 
-test('top quota switch round-trips and stays directly below the metric in all Studio languages', () => {
+test('compact reset times show the two largest units and omit missing or expired deadlines', () => {
+  const now = 1_796_200_000;
+  for (const [seconds, expected] of [
+    [6 * 86400 + 11 * 3600 + 59 * 60, '6d11h'], [3 * 86400, '3d'],
+    [2 * 3600 + 12 * 60, '2h12m'], [2 * 3600, '2h'], [45 * 60, '45m'],
+    [59, '1m'], [0.1, '1m'], [0, ''], [-1, ''],
+  ]) {
+    assert.equal(core.fmtCompactResetTime(now + seconds, now), expected);
+  }
+  for (const ts of [undefined, null, 0, -1, 'invalid', Infinity, -Infinity, NaN]) {
+    assert.equal(core.fmtCompactResetTime(ts, now), '');
+  }
+  assert.equal(core.fmtCompactResetTime(now, NaN), '');
+});
+
+test('top quota switch and label round-trip and stay grouped under the metric in all Studio languages', () => {
   const key = 'hudTopBarQuota';
+  const labelKey = 'hudTopBarQuotaLabel';
   assert.equal(cdp.DEFAULT_CONFIG[key], true);
   assert.equal(cdp.CONFIG_VALIDATORS[key], 'boolean');
   for (const value of [true, false]) {
@@ -78,24 +94,48 @@ test('top quota switch round-trips and stays directly below the metric in all St
   }
   assert.equal(cdp.validateConfigSetting(key, 'false'), false);
   assert.equal(cdp.sanitizeConfig({ [key]: 'false' })[key], true);
-  assert.equal(JSON.parse(read('config.example.json'))[key], true);
-  const script = cdp.buildConfigScriptExpression({ ...cdp.DEFAULT_CONFIG, pinnedToolbarPlugins: [] }, cdp.computeHash(cdp.readRuntimeBundle()));
-  assert.ok(script.length < 3072, `Config script: ${script.length} characters`);
+  const example = JSON.parse(read('config.example.json'));
+  assert.equal(example[key], true);
+  assert.equal(example[labelKey], 'window');
+  assert.equal(cdp.DEFAULT_CONFIG[labelKey], 'window');
+  assert.deepEqual(cdp.CONFIG_VALIDATORS[labelKey], ['window', 'reset']);
+  const hash = cdp.computeHash(cdp.readRuntimeBundle());
+  for (const mode of ['window', 'reset']) {
+    assert.equal(cdp.validateConfigSetting(labelKey, mode), true);
+    assert.equal(cdp.sanitizeConfig({ [labelKey]: mode })[labelKey], mode);
+    const script = cdp.buildConfigScriptExpression({ ...cdp.DEFAULT_CONFIG, [labelKey]: mode, pinnedToolbarPlugins: [] }, hash);
+    assert.ok(Buffer.byteLength(script) < 3072, `Config script: ${Buffer.byteLength(script)} bytes`);
+  }
+  for (const invalid of ['timer', true, null]) {
+    assert.equal(cdp.validateConfigSetting(labelKey, invalid), false);
+    assert.equal(cdp.sanitizeConfig({ [labelKey]: invalid })[labelKey], 'window');
+  }
   const html = readStudioHtml();
   const api = vm.runInNewContext(html.slice(html.indexOf('const PALETTE_OPTS ='), html.indexOf('const ALL_SETTINGS_GROUP_IDS ='))
     + '\n' + html.slice(html.indexOf('function isUsageStatsOn(cfg) {'), html.indexOf('function getOptionLabel('))
-    + '\n({ TEXTS, GROUP_DEFS, HUD_CHILD_KEYS, SUB_ROW_KEYS, isRowDimmed })');
+    + '\n({ TEXTS, GROUP_DEFS, HUD_CHILD_KEYS, SUB_ROW_KEYS, ATTACHED_SUB_KEYS, isRowDimmed, isRowCollapsedByParent })');
   const keys = Array.from(api.GROUP_DEFS.find(g => g.id === 'telemetry').keys);
   const i = keys.indexOf('hudTopBar');
-  assert.deepEqual(keys.slice(i, i + 3), ['hudTopBar', 'hudTopBarMode', key]);
+  assert.deepEqual(keys.slice(i, i + 4), ['hudTopBar', 'hudTopBarMode', key, labelKey]);
   assert.ok(api.HUD_CHILD_KEYS.has(key) && !api.SUB_ROW_KEYS.has(key));
+  assert.ok(api.HUD_CHILD_KEYS.has(labelKey) && api.ATTACHED_SUB_KEYS.has(labelKey));
   for (const usageStatsEnabled of [true, false]) for (const hudTopBar of [true, false]) {
     assert.equal(api.isRowDimmed(key, { usageStatsEnabled, hudTopBar }), !usageStatsEnabled || !hudTopBar);
+    for (const hudTopBarQuota of [true, false, undefined]) {
+      const cfg = { usageStatsEnabled, hudTopBar, hudTopBarQuota };
+      const hidden = !usageStatsEnabled || !hudTopBar || hudTopBarQuota === false;
+      assert.equal(api.isRowCollapsedByParent(labelKey, cfg), hidden);
+      assert.equal(api.isRowDimmed(labelKey, cfg), hidden);
+    }
   }
   const dual = core.computeDualQuotaRings({ b5h: bucket('5h', 25, { resetIn: '2h' }), bWeek: bucket('weekly', 70, { resetIn: '3d' }) });
   for (const lang of ['zh-CN', 'zh-TW', 'yue', 'en', 'ja']) {
     const [label, help] = api.TEXTS[lang].items[key];
     assert.ok(label && help);
+    const [name, description, options] = api.TEXTS[lang].items[labelKey];
+    assert.ok(name && description);
+    assert.deepEqual(Array.from(options, ([value]) => value), ['window', 'reset']);
+    assert.ok(options.every(([, text]) => text));
     const ui = locales.getUiStrings(lang);
     assert.deepEqual([ui.quota5hTag, ui.quota7dTag], ['5h', '7d']);
     const args = ['50K', '100K', '50', '50K', '50', 25, 'used'];
@@ -120,10 +160,11 @@ test('passive cache updates both HUDs and the open quota tab; toggling and remov
   const floating = () => env.body.querySelector('.ag-cs-quota-floating-tip');
   const top = () => env.card.querySelector('.ag-cs-hud-top-bar');
   const hash = cdp.computeHash(cdp.readRuntimeBundle());
-  const setQuotaSwitch = on => {
-    const script = cdp.buildConfigScriptExpression({ ...cfg, hudTopBarQuota: on }, hash);
+  const refresh = overrides => {
+    const script = cdp.buildConfigScriptExpression({ ...cfg, ...overrides }, hash);
     assert.equal(vm.runInNewContext(script, env.sandbox)?.status, 'refreshed');
   };
+  const setQuotaSwitch = on => refresh({ hudTopBarQuota: on });
   let ts = 1796200000000;
   const update = (...buckets) => env.setStoreState({ ...state, modelQuotaApi: { queries: { all: {
     status: 'fulfilled', endpointName: 'getModelQuota', fulfilledTimeStamp: ++ts,
@@ -145,7 +186,7 @@ test('passive cache updates both HUDs and the open quota tab; toggling and remov
   try {
     assert.equal(vm.runInNewContext(cdp.buildInjectExpression(cfg), env.sandbox).status, 'ok');
     await waitFor(() => pill()?.textContent.includes('60%'), 'cold fallback');
-    assert.match(pill().textContent, /配额 60%/);
+    assert.equal(pill().textContent, '当前配额 60%');
     assert.equal(ring().hasAttribute('data-ring-dual'), false);
     assert.equal(pill().querySelector('svg').getAttribute('viewBox'), '0 0 16 16');
     pill().dispatch('click');
@@ -183,6 +224,18 @@ test('passive cache updates both HUDs and the open quota tab; toggling and remov
     assert.ok(ring().getAttribute('title').includes(tip));
     const beforeBtn = pill(), compact = top().querySelector('[data-hud-compact-btn]');
     const beforeArc = beforeBtn.querySelector('.ag-cs-ring-outer');
+    const beforeLabel = beforeBtn.querySelector('span[data-quota-level]');
+    for (const mode of ['reset', 'window']) {
+      refresh({ hudTopBarQuotaLabel: mode });
+      assert.equal(pill(), beforeBtn);
+      assert.equal(pill().querySelector('.ag-cs-ring-outer'), beforeArc);
+      assert.equal(pill().querySelector('span[data-quota-level]'), beforeLabel);
+      assert.equal(pill().textContent, mode === 'reset' ? '0% 2h · 72% 3d' : '5h 0% · 7d 72%');
+      assert.equal(pill().getAttribute('data-quota-tip'), tip);
+      for (const el of [bottom(), pop().querySelector('.ag-cs-ctx-quota-pill')]) {
+        assert.match(el.textContent, /5h 0% · 7d 72%/);
+      }
+    }
     for (const [show, hide] of [['mouseenter', 'mouseleave'], ['focus', 'blur']]) {
       beforeBtn.dispatch(show);
       assert.equal(floating()?.parentElement, env.body);
@@ -318,6 +371,169 @@ test('passive cache updates both HUDs and the open quota tab; toggling and remov
     env.cleanup();
   }
 });
+
+test('the quota button owns pointer hits over both its rings and labels', () => {
+  assert.match(read('src/styles/token-hud.css'), /\.ag-cs-hud-quota-pill\s*>\s*\*\s*\{[^}]*pointer-events:\s*none\s*;/);
+});
+
+test('reset labels and localized hover text tick in place without a new host reading', async () => {
+  const env = createPassiveQuotaSandbox({ initialStoreState: {} });
+  const cfg = { ...cdp.DEFAULT_CONFIG, mascot: 'off', language: 'zh-CN', hudTopBarQuotaLabel: 'reset' };
+  const now = () => env.sandbox.Date.now() / 1000;
+  const pill = () => env.card.querySelector('.ag-cs-hud-quota-pill');
+  const floating = () => env.body.querySelector('.ag-cs-quota-floating-tip');
+  const update = (...buckets) => env.setStoreState({ modelQuotaApi: { queries: { all: {
+    status: 'fulfilled', endpointName: 'getModelQuota', fulfilledTimeStamp: env.sandbox.Date.now(),
+    data: { groups: [{ displayName: 'Gemini', buckets }] },
+  } } } });
+  try {
+    const week = bucket('weekly', 52, { resetTime: { seconds: now() + (6 * 24 + 11) * 3600 + 60 } });
+    update(bucket('5h', 12, { resetTime: { seconds: now() + 132 * 60 } }), week);
+    assert.equal(vm.runInNewContext(cdp.buildInjectExpression(cfg), env.sandbox).status, 'ok');
+    await waitFor(() => pill()?.textContent === '12% 2h12m · 52% 6d11h', 'initial reset labels');
+    const btn = pill(), arc = btn.querySelector('.ag-cs-ring-outer');
+    const labels = btn.querySelectorAll('span[data-quota-level]');
+    const countdowns = labels.map(label => label.querySelector('em.ag-cs-quota-reset'));
+    assert.equal(labels[0].getAttribute('data-quota-level'), 'warn');
+    assert.equal(labels[0].querySelector('em.ag-cs-quota-reset').textContent, '2h12m');
+    btn.dispatch('mouseenter');
+    const tipText = minute => `5小时 · 剩余 12% (2小时${minute}分)\n每周 · 剩余 52% (6天11小时)`;
+    assert.equal(floating().textContent, tipText(12));
+    env.advanceTimeMs(60000);
+    env.fireAllIntervals();
+    await waitFor(() => pill()?.textContent === '12% 2h11m · 52% 6d11h', 'minute tick without a store update');
+    assert.equal(pill(), btn);
+    assert.equal(pill().querySelector('.ag-cs-ring-outer'), arc);
+    labels.forEach((label, i) => assert.equal(pill().querySelectorAll('span[data-quota-level]')[i], label));
+    countdowns.forEach((em, i) => assert.ok(labels[i].querySelector('em.ag-cs-quota-reset') === em,
+      'keep both the ticking and unchanged countdown nodes'));
+    assert.equal(pill().getAttribute('data-quota-tip'), tipText(11));
+    assert.equal(floating().textContent, tipText(11));
+
+    update(bucket('5h', 11, { resetTime: { seconds: now() + 131 * 60 } }), week);
+    await waitFor(() => pill()?.textContent === '11% 2h11m · 52% 6d11h', 'percentage-only update');
+    assert.equal(labels[0].querySelector('em.ag-cs-quota-reset'), countdowns[0]);
+
+    const untouched = bucket('5h', 100, { resetTime: null });
+    update(untouched, week);
+    await waitFor(() => pill()?.textContent === '5h 100% · 52% 6d11h', 'per-window fallback');
+    assert.equal(pill().querySelectorAll('.ag-cs-quota-reset').length, 1);
+    update(untouched, bucket('weekly', 100, { resetTime: { seconds: now() - 1 } }));
+    await waitFor(() => pill()?.textContent === '5h 100% · 7d 100%', 'expired reset');
+    assert.equal(pill().querySelector('.ag-cs-quota-reset'), null);
+
+    vm.runInNewContext(cdp.REMOVE_EXPRESSION, env.sandbox);
+    assert.equal(pill(), null);
+    assert.equal(floating(), null);
+    assert.equal(env.getStoreSubscribersCount(), 0);
+    assert.equal(env.getQuotaRpcCalls(), 0);
+  } finally {
+    env.sandbox.__agClaudeStudio?.destroy();
+    env.cleanup();
+  }
+});
+
+test('fallback labels and hover text use only the bucket responsible for the effective percentage', async () => {
+  const env = createPassiveQuotaSandbox({ initialStoreState: {} });
+  const cfg = { ...cdp.DEFAULT_CONFIG, language: 'zh-CN', mascot: 'off', hudTopBarQuotaLabel: 'reset' };
+  const pill = () => env.card.querySelector('.ag-cs-hud-quota-pill');
+  const afterHours = hours => ({ seconds: env.sandbox.Date.now() / 1000 + hours * 3600 });
+  const weekly = bucket('weekly', 100, { disabled: true, resetTime: afterHours(2) });
+  const daily = bucket('daily', 100, { resetTime: null });
+  const update = (...buckets) => env.setStoreState({ modelQuotaApi: { queries: { all: {
+    status: 'fulfilled', endpointName: 'getModelQuota', fulfilledTimeStamp: env.sandbox.Date.now(),
+    data: { groups: [{ displayName: 'Gemini', buckets }, { displayName: 'Claude', buckets: [daily] }] },
+  } } } });
+  try {
+    update(weekly, daily);
+    assert.equal(vm.runInNewContext(cdp.buildInjectExpression(cfg), env.sandbox).status, 'ok');
+    await waitFor(() => pill(), 'fallback HUD');
+    assert.equal(pill().textContent, '当前配额 100%');
+    assert.equal(pill().getAttribute('data-quota-tip'), '当前配额 · 剩余 100%');
+
+    update(weekly, { ...daily, remainingPct: 60, resetTime: afterHours(1) });
+    await waitFor(() => pill().textContent === '60% 1h', 'unique enabled source');
+    update(bucket('monthly', 60, { resetTime: afterHours(3) }), { ...daily, remainingPct: 60, resetTime: afterHours(1) });
+    await waitFor(() => pill().textContent === '当前配额 60%', 'tied sources with different deadlines');
+    assert.equal(pill().getAttribute('data-quota-tip'), '当前配额 · 剩余 60%');
+    update(bucket('monthly', 60, { resetTime: afterHours(3) }), { ...daily, remainingPct: 60, resetTime: afterHours(3) });
+    await waitFor(() => pill().textContent === '60% 3h', 'tied sources with the same deadline');
+    update(weekly, { ...daily, disabled: true, remainingPct: 50, resetTime: afterHours(4) });
+    await waitFor(() => pill().textContent === '50% 4h', 'unique source when all buckets are disabled');
+    assert.equal(env.getQuotaRpcCalls(), 0);
+  } finally {
+    env.sandbox.__agClaudeStudio?.destroy();
+    env.cleanup();
+  }
+});
+
+test('reset mode never assigns a weekly window to a userStatus fallback pool', async () => {
+  const modelLabel = 'Gemini 4 Neon (High)';
+  const state = resetTime => ({ userStatus: { cascadeModelConfigData: { clientModelConfigs: [
+    { label: modelLabel, quotaInfo: { remainingFraction: 0.6, resetTime } },
+  ] } } });
+  const env = createPassiveQuotaSandbox({ initialStoreState: state(null), modelLabel });
+  const pill = () => env.card.querySelector('.ag-cs-hud-quota-pill');
+  try {
+    const cfg = { ...cdp.DEFAULT_CONFIG, language: 'zh-CN', mascot: 'off', hudTopBarQuotaLabel: 'reset' };
+    assert.equal(vm.runInNewContext(cdp.buildInjectExpression(cfg), env.sandbox).status, 'ok');
+    await waitFor(() => pill()?.textContent === '当前配额 60%', 'fallback without a deadline');
+    const now = env.sandbox.Date.now() / 1000;
+    for (const [seconds, expected] of [[now + 7200, '60% 2h'], [now + 7920, '60% 2h12m'], [now, '当前配额 60%']]) {
+      env.setStoreState(state({ seconds }));
+      await waitFor(() => pill()?.textContent === expected, expected);
+      assert.doesNotMatch(pill().getAttribute('data-quota-tip'), /7d|每周|周配额/);
+    }
+    assert.equal(env.getQuotaRpcCalls(), 0);
+  } finally {
+    env.sandbox.__agClaudeStudio?.destroy();
+    env.cleanup();
+  }
+});
+
+for (const [name, disabled] of [
+  ['a disabled userStatus model supplies its own quota', true],
+  ['a shared pool without numeric buckets uses the matched model quota', false],
+]) {
+  test(`fallback keeps the model reset time when ${name}`, async () => {
+    const modelLabel = 'Gemini 4 Neon (High)';
+    const env = createPassiveQuotaSandbox({ initialStoreState: {}, modelLabel });
+    const cfg = { ...cdp.DEFAULT_CONFIG, language: 'zh-CN', mascot: 'off' };
+    const pill = () => env.card.querySelector('.ag-cs-hud-quota-pill');
+    const floating = () => env.body.querySelector('.ag-cs-quota-floating-tip');
+    const now = env.sandbox.Date.now() / 1000;
+    const model = { label: modelLabel, disabled, quotaInfo: { remainingFraction: 0.6, resetTime: { seconds: now + 7920 } } };
+    const other = { label: 'Claude Sonnet', quotaInfo: { remainingFraction: 0.8 } };
+    const sharedQuota = { groups: [
+      { displayName: 'Gemini', buckets: [bucket('weekly', null, { resetTime: { seconds: now + 10800 } })] },
+      { displayName: 'Claude', buckets: [bucket('daily', 80)] },
+    ] };
+    env.setStoreState({
+      userStatus: { cascadeModelConfigData: { clientModelConfigs: [model, other] } },
+      ...(disabled ? {} : { modelQuotaApi: { queries: { all: {
+        status: 'fulfilled', endpointName: 'getModelQuota', fulfilledTimeStamp: env.sandbox.Date.now(), data: sharedQuota,
+      } } } }),
+    });
+    try {
+      assert.equal(vm.runInNewContext(cdp.buildInjectExpression(cfg), env.sandbox).status, 'ok');
+      await waitFor(() => pill()?.textContent === '当前配额 60%', 'default window label');
+      const tip = '当前配额 · 剩余 60% (2小时12分)';
+      assert.equal(pill().getAttribute('data-quota-tip'), tip);
+      pill().dispatch('mouseenter');
+      assert.equal(floating()?.textContent, tip);
+
+      const hash = cdp.computeHash(cdp.readRuntimeBundle());
+      const refresh = cdp.buildConfigScriptExpression({ ...cfg, hudTopBarQuotaLabel: 'reset' }, hash);
+      assert.equal(vm.runInNewContext(refresh, env.sandbox)?.status, 'refreshed');
+      assert.equal(pill().textContent, '60% 2h12m');
+      assert.equal(floating()?.textContent, tip);
+      assert.equal(env.getQuotaRpcCalls(), 0);
+    } finally {
+      env.sandbox.__agClaudeStudio?.destroy();
+      env.cleanup();
+    }
+  });
+}
 
 test('standalone CDP removal sweeps a body tooltip when the controller is already gone', () => {
   const env = createPassiveQuotaSandbox({ initialStoreState: {} });

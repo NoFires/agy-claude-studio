@@ -36,6 +36,7 @@ const ALL_OFF_CONFIG = {
   turnBadges: false,
   hudTopBar: false,
   hudTopBarQuota: false,
+  hudTopBarQuotaLabel: 'reset', // A non-default label must not wake the HUD.
   hudBottomBar: false,
   hudRimProgress: false,
   effortSliderStyle: 'off',
@@ -934,7 +935,7 @@ test('dormancy classification accounts for every default and config validator', 
   const disabled = vm.runInNewContext(`(${RUNTIME.slice(a, b)})`);
   const passive = ['configSchemaVersion', 'pollIntervalMs', 'autoRelaunchWithCdp', 'exitOnHostClose',
     'sidebarGlassOpacity', 'homeRipple', 'placeholderStyle', 'effortAccent',
-    'inlineStats', 'ringMode', 'quotaRingStyle', 'nativeContextRing', 'turnBadges', 'hudTopBar', 'hudTopBarMode', 'hudTopBarQuota', 'hudBottomBar', 'hudRimProgress',
+    'inlineStats', 'ringMode', 'quotaRingStyle', 'nativeContextRing', 'turnBadges', 'hudTopBar', 'hudTopBarMode', 'hudTopBarQuota', 'hudTopBarQuotaLabel', 'hudBottomBar', 'hudRimProgress',
     'compactPreset', 'compactCustomText',
     'pluginPageTranslate', 'translationDepth', 'i18nIgnoreSelectors', 'pinnedToolbarPlugins', 'receivePrerelease',
     'thoughtAutoTranslate', 'thoughtAutoExpand'];

@@ -27,6 +27,7 @@
       'nativeContextRing',
       'hudTopBarMode',
       'hudTopBarQuota',
+      'hudTopBarQuotaLabel',
       'thoughtAutoExpand',
     ]);
 
@@ -48,6 +49,7 @@
           || cfg?.ringMode === 'off';
       }
       if (key === 'hudTopBarMode' || key === 'hudTopBarQuota') return cfg?.hudTopBar !== true;
+      if (key === 'hudTopBarQuotaLabel') return cfg?.hudTopBar !== true || cfg?.hudTopBarQuota === false;
       if (key === 'thoughtAutoExpand') return cfg?.thoughtTranslate === false || !cfg?.thoughtAutoTranslate;
       return false;
     }
@@ -72,6 +74,7 @@
           cfg.ringMode === 'off')
       ) return true;
       if ((key === 'hudTopBarMode' || key === 'hudTopBarQuota') && cfg.hudTopBar !== true) return true;
+      if (key === 'hudTopBarQuotaLabel') return cfg?.hudTopBar !== true || cfg?.hudTopBarQuota === false;
       if (key === 'thoughtAutoExpand' && (cfg.thoughtTranslate === false || !cfg.thoughtAutoTranslate)) return true;
       return false;
     }
