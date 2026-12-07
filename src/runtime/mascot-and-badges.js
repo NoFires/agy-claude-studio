@@ -926,6 +926,20 @@
     return bar;
   }
 
+  function isQuotaPillIntact(btn, buckets, quotaLabelMode) {
+    const arcs = btn.querySelectorAll('circle[data-quota-level]');
+    const labels = btn.querySelectorAll('span[data-quota-level]');
+    if (arcs.length !== buckets.length || labels.length !== buckets.length) return false;
+    for (let i = 0; i < buckets.length; i++) {
+      const b = buckets[i];
+      const label = labels[i];
+      if (quotaLabelMode === 'reset' && b.resetCompact) {
+        if (!label.querySelector('.ag-cs-quota-reset') || label.firstChild?.nodeType !== 3) return false;
+      }
+    }
+    return true;
+  }
+
   function syncTopQuota(hud, card, buckets, windows, ui, quotaLabelMode, key) {
     let btn = hud.quota;
     if (!buckets.length) {
@@ -959,7 +973,8 @@
     }
     const ringStyle = runtime.cfg?.quotaRingStyle === 'apple' ? 'apple' : 'claude';
     const fullKey = `${key}|${ringStyle}|${quotaLabelMode}`;
-    if (btn._agCsQuotaKey === fullKey) return;
+    const intact = isQuotaPillIntact(btn, buckets, quotaLabelMode);
+    if (btn._agCsQuotaKey === fullKey && intact) return;
     const tip = buckets.map(b => ui.quotaTipRow(b)).join('\n');
     btn.setAttribute('data-quota-tip', tip);
     btn.setAttribute('aria-label', ui.tabQuotas + ': ' + tip);
@@ -1080,6 +1095,8 @@
         if (lowCtxAttr) runtime.setAttrIfChanged(hud.compact, 'data-ctx-low', lowCtxAttr);
         else runtime.removeAttrIfPresent(hud.compact, 'data-ctx-low');
         syncTopQuota(hud, card, buckets, windows, ui, quotaLabelMode, lang + '|' + quotaKey);
+      } else if (buckets.length > 0 && topBar._agCsHud?.quota && !isQuotaPillIntact(topBar._agCsHud.quota, buckets, quotaLabelMode)) {
+        syncTopQuota(topBar._agCsHud, card, buckets, windows, ui, quotaLabelMode, lang + '|' + quotaKey);
       }
     } else if (topBar) {
       topBar.remove();

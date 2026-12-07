@@ -804,9 +804,12 @@
 
   // ── Usage Rollup Store (Incremental localStorage cache + live refresh) ──
   const usageRecords = new Map(); // cascadeId -> record
+  const dirtyUsageIds = new Set();
+  const removedUsageIds = new Set();
   const deferredUsage = new Map(); // id -> { version, retryAt }; never a synthetic zero record
   const manualFailedUsage = new Map(); // id -> { version, retryAt }; suppresses ghost/unreadable manual failures during cooldown
   let homeVisitUsed = 0;
+  let homeVisitScanned = 0;
   let homeVisitEpoch = 0;
   let usageLoading = false;
   let usageHasData = false;
@@ -836,8 +839,33 @@
   function saveUsageCache() {
     if (!usageCacheDirty) return;
     try {
-      localStorage.setItem(STORAGE_USAGE_CACHE_KEY, JSON.stringify(Object.fromEntries(usageRecords)));
+      let disk = {};
+      try {
+        const parsed = JSON.parse(localStorage.getItem(STORAGE_USAGE_CACHE_KEY) || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) disk = parsed;
+      } catch {}
+      const merged = {};
+      let importedFromDisk = false;
+      for (const [id, rec] of Object.entries(disk)) {
+        if (removedUsageIds.has(id) || !rec || typeof rec !== 'object') continue;
+        merged[id] = rec;
+        if (!usageRecords.has(id) && rec.days) {
+          usageRecords.set(id, rec);
+          importedFromDisk = true;
+        }
+      }
+      for (const [id, rec] of usageRecords.entries()) {
+        if (removedUsageIds.has(id)) continue;
+        if (dirtyUsageIds.has(id) || !Object.hasOwn(merged, id)) merged[id] = rec;
+      }
+      localStorage.setItem(STORAGE_USAGE_CACHE_KEY, JSON.stringify(merged));
+      dirtyUsageIds.clear();
+      removedUsageIds.clear();
       usageCacheDirty = false;
+      if (importedFromDisk) {
+        usageHasData = true;
+        usageRevision++;
+      }
     } catch {}
   }
 
@@ -878,6 +906,8 @@
     if (rec.homeVersion !== previous?.homeVersion || rec.calls !== previous?.calls ||
         JSON.stringify(rec) !== JSON.stringify(previous)) {
       usageRecords.set(id, rec);
+      dirtyUsageIds.add(id);
+      removedUsageIds.delete(id);
       usageCacheDirty = true;
       usageHasData = true;
       usageRevision++;
@@ -925,7 +955,10 @@
     if (deleted.length <= MAX_DELETED_USAGE_RECORDS) return;
     deleted.sort((a, b) => a[1] - b[1]);
     for (let i = 0; i < deleted.length - MAX_DELETED_USAGE_RECORDS; i += 1) {
-      usageRecords.delete(deleted[i][0]);
+      const id = deleted[i][0];
+      usageRecords.delete(id);
+      dirtyUsageIds.delete(id);
+      removedUsageIds.add(id);
     }
   }
 
@@ -994,10 +1027,13 @@
   }
 
   async function refreshUsageRollup(force = false) {
-    if (runtime.destroyed || usageLoading || historySync) return;
+    if (runtime.destroyed || usageLoading || historySync || runtime.cfg.homeLayout !== 'studio') return;
     const h = ensureHooks();
     if (!h) return;
-    if (force) homeVisitUsed = 0;
+    if (force) {
+      homeVisitUsed = 0;
+      homeVisitScanned = 0;
+    }
     const home = findHomeRoot();
     // Poll/store ticks can see the shell before its greeting marks the start of a visit.
     if (home && !wasHero && !force) return;
@@ -1042,6 +1078,8 @@
       if (presentIds.has(id)) {
         if (rec && rec.deleted) {
           delete rec.deleted;
+          dirtyUsageIds.add(id);
+          removedUsageIds.delete(id);
           deletedStateMutated = true;
         }
         continue;
@@ -1050,10 +1088,14 @@
         // The conversation was deleted in the host, but its past token usage stays in the rollup.
         if (rec && !rec.deleted) {
           rec.deleted = true;
+          dirtyUsageIds.add(id);
+          removedUsageIds.delete(id);
           deletedStateMutated = true;
         }
       } else {
         usageRecords.delete(id);
+        dirtyUsageIds.delete(id);
+        removedUsageIds.add(id);
         deletedStateMutated = true;
       }
     }
@@ -1065,7 +1107,7 @@
       usageCacheDirty = true;
       usageRevision++;
     }
-    if (staleEntries.length === 0 || homeVisitUsed >= HOME_VISIT_BUDGET) {
+    if (staleEntries.length === 0 || homeVisitUsed >= HOME_VISIT_BUDGET || homeVisitScanned >= HOME_VISIT_SCAN_CAP) {
       saveUsageCache();
       usageHasData = true;
       lastUsageFetchAt = now;
@@ -1075,17 +1117,18 @@
 
     usageLoading = true;
     renderHomePanel();
+    const passiveCanContinue = () => !runtime.destroyed && !document.hidden &&
+      runtime.cfg.homeLayout === 'studio' && visit === homeVisitEpoch && (!home || home.isConnected);
     try {
       // Newest first, finite work on each visit. Do not drain an entire account in
       // batches; only a new visit or an explicit forced refresh opens a fresh budget.
       staleEntries.sort((a, b) => b[2] - a[2]);
-      let scanned = 0;
-      for (let i = 0; i < staleEntries.length && homeVisitUsed < HOME_VISIT_BUDGET && scanned < HOME_VISIT_SCAN_CAP &&
-          !historySync && !runtime.destroyed && !document.hidden && (!home || home.isConnected) && visit === homeVisitEpoch;) {
+      for (let i = 0; i < staleEntries.length && homeVisitUsed < HOME_VISIT_BUDGET &&
+          homeVisitScanned < HOME_VISIT_SCAN_CAP && !historySync && passiveCanContinue();) {
         const batch = [];
         const limit = Math.min(HOME_BATCH_SIZE, HOME_VISIT_BUDGET - homeVisitUsed);
-        while (i < staleEntries.length && batch.length < limit && scanned < HOME_VISIT_SCAN_CAP) {
-          scanned++;
+        while (i < staleEntries.length && batch.length < limit && homeVisitScanned < HOME_VISIT_SCAN_CAP) {
+          homeVisitScanned++;
           const [id, version] = staleEntries[i++];
           const current = currentHomeSummary(h.store, id);
           if (!isUnsyncedUsage(id, current) || homeUsageVersion(id, current) !== version) continue;
@@ -1095,7 +1138,7 @@
         }
         if (batch.length === 0) break;
         homeVisitUsed += batch.length;
-        await Promise.all(batch.map(([id, sum, plan]) => updateHomeUsage(id, sum, h, plan)));
+        await Promise.all(batch.map(([id, sum, plan]) => updateHomeUsage(id, sum, h, plan, passiveCanContinue, false)));
       }
       if (!runtime.destroyed) {
         usageHasData = true;
@@ -1131,10 +1174,11 @@
     }
     const version = homeUsageVersion(id, sum);
     const retryAt = Date.now() + 300000;
-    deferredUsage.set(id, { version, retryAt });
     if (manual) {
       manualFailedUsage.set(id, { version, retryAt });
       manualFailedRevision++;
+    } else {
+      deferredUsage.set(id, { version, retryAt });
     }
   }
 
@@ -1229,6 +1273,7 @@
     if (!inHero) stopHistorySync();
     if (entering) {
       homeVisitUsed = 0;
+      homeVisitScanned = 0;
       lastUsageFetchAt = 0;
       bookPick = Math.random();
       if (runtime.cfg.homeLayout === 'studio') refreshUsageRollup(false);
@@ -1360,15 +1405,18 @@
   }
 
   function getAggregatedRollup(lang) {
+    const nowDate = new Date(Date.now());
+    const dayKey = `${nowDate.getFullYear()}-${nowDate.getMonth()}-${nowDate.getDate()}`;
     if (rollupAggCache &&
         rollupAggCache.revision === usageRevision &&
         rollupAggCache.range === activeRange &&
         rollupAggCache.bookPick === bookPick &&
-        rollupAggCache.lang === lang) {
+        rollupAggCache.lang === lang &&
+        rollupAggCache.dayKey === dayKey) {
       return rollupAggCache.data;
     }
     const data = usageCore.aggregateUsageRollup(Array.from(usageRecords.values()), activeRange, bookPick, lang);
-    rollupAggCache = { revision: usageRevision, range: activeRange, bookPick, lang, data };
+    rollupAggCache = { revision: usageRevision, range: activeRange, bookPick, lang, dayKey, data };
     return data;
   }
 

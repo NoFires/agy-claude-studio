@@ -1757,8 +1757,8 @@ test('Home history sync works on modern .agy-sheet Home without .agy-home wrappe
   assert.deepEqual(Object.keys(JSON.parse(storage.getItem(rollupKey))), ['modern']);
 });
 
-test('Passive Home scan bounds candidate probes and avoids DOM Fiber walks on ineligible history', async () => {
-  const summaries = {}, light = [];
+test('Passive Home scan bounds candidate probes per visit and avoids DOM Fiber walks on ineligible history', async () => {
+  const summaries = {}, light = [], full = [];
   let domWalkQueries = 0;
   const { sandbox, body } = createPassiveQuotaSandbox({});
   const { document } = sandbox;
@@ -1771,20 +1771,33 @@ test('Passive Home scan bounds candidate probes and avoids DOM Fiber walks on in
   home.className = 'agy-home';
   home.appendChild(document.createElement('div')).setAttribute('data-testid', 'home-greeting');
   const svc = {
+    async getCascadeTrajectory({ cascadeId }) {
+      full.push(cascadeId);
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
     async getCascadeTrajectoryGeneratorMetadata({ cascadeId }) {
       light.push(cascadeId);
       return { generatorMetadata: [perfGM()] };
     },
   };
-  const { runtime, sec } = rendererHarness({ svc, summaries, dom: document });
-  for (let i = 0; i < 80; i++) {
+  const { runtime, hooks, sec, advance } = rendererHarness({ svc, summaries, dom: document, usage: usageCore });
+  assert.ok(hooks && hooks.svc, 'ensureHooks must resolve service so passive probing actually runs');
+  for (let i = 0; i < 60; i++) {
     summaries[`huge${i}`] = { stepCount: 600, lastModifiedTime: { seconds: sec - i } };
   }
   const old = { seconds: sec - 90 * 86400 };
   summaries.beyondCap = { stepCount: 2, createdTime: old, lastModifiedTime: old };
-  await runtime.refreshUsageRollup(true);
+  runtime.syncGreeting(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(domWalkQueries, 0, 'passive candidate planning must not walk DOM/Fiber per skipped summary');
-  assert.deepEqual(light, [], 'entries beyond the per-visit passive scan cap wait for later visits or manual sync');
+  assert.deepEqual(light, [], 'entries beyond the 48-candidate per-visit cap are not probed on first refresh');
+  assert.deepEqual(full, []);
+
+  // A subsequent poll within the same Home visit must NOT reset the scan cap and reach beyondCap.
+  advance(20000);
+  await runtime.refreshUsageRollup(false);
+  assert.equal(domWalkQueries, 0);
+  assert.deepEqual(light, [], 'same-visit follow-up poll must keep per-visit scan cap enforced');
 });
 
 test('Queued manual full trajectory read cancels before RPC dispatch if paused while waiting for a slot', async () => {
@@ -1902,6 +1915,101 @@ test('Deleted historical usage records retain up to 2000 entries before pruning 
   assert.equal(deletedRemaining.length, 2000);
   assert.equal(runtime.usageRecords.has('del_0'), false, 'oldest deleted records beyond 2000 are pruned');
   assert.equal(runtime.usageRecords.has('del_5'), true, 'newest 2000 deleted records survive');
+});
+
+test('Manual failure does not pollute passive cooldown, closing Studio Home stops passive batches, and shared storage merges across runtimes', async () => {
+  // 1. Manual failure on archived summary must not block passive read if unarchived at same version.
+  {
+    const summaries = {}, reads = [];
+    let readable = false;
+    const svc = {
+      async getCascadeTrajectory({ cascadeId }) {
+        reads.push(cascadeId);
+        if (!readable) throw new Error('temporary error');
+        return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+      },
+    };
+    const { runtime, sec, advance, button } = historySyncHarness(svc, summaries);
+    summaries.item = { stepCount: 2, lastModifiedTime: { seconds: sec }, annotations: { archived: true } };
+    runtime.syncGreeting(true);
+    await waitForHistory(() => button()?.textContent === 'Sync history (1)');
+    button().dispatch('click');
+    await waitForHistory(() => !button());
+    assert.deepEqual(reads, ['item']);
+
+    readable = true;
+    summaries.item = { stepCount: 2, lastModifiedTime: { seconds: sec } };
+    advance(20000);
+    await runtime.refreshUsageRollup(false);
+    assert.deepEqual(reads, ['item', 'item'], 'passive refresh must not be blocked by manualFailedUsage');
+    assert.equal(runtime.usageRecords.get('item')?.calls, 1);
+  }
+
+  // 2. Switching homeLayout away from studio while first passive batch is in-flight stops remaining passive batches.
+  {
+    const summaries = {}, reads = [], pending = [];
+    const svc = {
+      async getCascadeTrajectory({ cascadeId }) {
+        reads.push(cascadeId);
+        await new Promise((resolve) => pending.push(resolve));
+        return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+      },
+    };
+    const { runtime, sec } = historySyncHarness(svc, summaries);
+    for (let i = 0; i < 6; i++) summaries[`p${i}`] = { stepCount: 2, lastModifiedTime: { seconds: sec - i } };
+    runtime.syncGreeting(true);
+    await waitForHistory(() => pending.length === 2);
+    runtime.cfg.homeLayout = 'classic';
+    runtime.unmountPanelSeat();
+    while (pending.length) pending.shift()();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(reads, ['p0', 'p1'], 'closing Studio Home must prevent subsequent passive RPC batches');
+  }
+
+  // 3. Two runtimes sharing localStorage preserve each other's saved conversations on saveUsageCache().
+  {
+    const { sandbox: { localStorage: sharedStorage } } = createPassiveQuotaSandbox({});
+    const summaries = {
+      winA: { stepCount: 500, lastModifiedTime: { seconds: 1796600000 } },
+      winB: { stepCount: 500, lastModifiedTime: { seconds: 1796600010 } },
+    };
+    const svc = {
+      async getCascadeTrajectory() {
+        return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+      },
+    };
+    const a = rendererHarness({ svc, summaries, storage: sharedStorage, usage: usageCore });
+    const b = rendererHarness({ svc, summaries, storage: sharedStorage, usage: usageCore });
+    await a.runtime.fetchActiveConvo('winA');
+    await b.runtime.fetchActiveConvo('winB');
+    const saved = JSON.parse(sharedStorage.getItem(rollupKey));
+    assert.deepEqual(Object.keys(saved).sort(), ['winA', 'winB']);
+  }
+
+  // 4. Midnight date rollover invalidates Home rollup aggregation cache.
+  {
+    let aggCalls = 0;
+    const usage = {
+      ...usageCore,
+      aggregateUsageRollup: (...args) => {
+        aggCalls++;
+        return usageCore.aggregateUsageRollup(...args);
+      },
+    };
+    const { sandbox, body } = createPassiveQuotaSandbox({});
+    const home = body.appendChild(sandbox.document.createElement('div'));
+    home.className = 'agy-home';
+    home.appendChild(sandbox.document.createElement('div')).setAttribute('data-testid', 'home-greeting');
+    const svc = { async getCascadeTrajectory() { return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } }; } };
+    const { runtime, advance } = rendererHarness({ svc, summaries: {}, dom: sandbox.document, usage });
+    runtime.syncGreeting(true);
+    const before = aggCalls;
+    runtime.renderHomePanel(true);
+    assert.equal(aggCalls, before, 'same-day render reuses cached aggregation');
+    advance(24 * 3600 * 1000);
+    runtime.renderHomePanel(true);
+    assert.equal(aggCalls, before + 1, 'next local day invalidates rollup aggregation cache');
+  }
 });
 
 test('HUD bounds child reads, preserves order/turn payloads, and reuses unchanged massive analysis', async () => {

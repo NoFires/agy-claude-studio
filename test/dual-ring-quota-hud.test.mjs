@@ -453,10 +453,17 @@ test('top quota reset label self-heals when leading percentage text node is remo
     const em = firstLabel.querySelector('em.ag-cs-quota-reset');
     firstLabel.firstChild.data = '';
     assert.equal(firstLabel.firstChild, em, 'leading text node removed');
-    env.advanceTimeMs(60000);
+    // Even without a minute tick or store change (identical topKey/fullKey), the next sync must self-heal.
     env.fireAllIntervals();
-    await waitFor(() => pill()?.textContent === '12% 2h11m · 52% 6d11h', 'self-heal percentage text on next tick');
-    assert.equal(pill().querySelectorAll('span[data-quota-level]')[0].querySelector('em.ag-cs-quota-reset')?.textContent, '2h11m');
+    await waitFor(() => pill()?.textContent === '12% 2h12m · 52% 6d11h', 'self-heal percentage text with unchanged key');
+    assert.equal(pill().querySelectorAll('span[data-quota-level]')[0].querySelector('em.ag-cs-quota-reset')?.textContent, '2h12m');
+
+    // Removing an SVG arc must also self-heal without waiting for a quota/time change.
+    const outerArc = pill().querySelector('circle[data-quota-level]');
+    outerArc.parentElement.removeChild(outerArc);
+    assert.equal(pill().querySelectorAll('circle[data-quota-level]').length, 1);
+    env.fireAllIntervals();
+    await waitFor(() => pill()?.querySelectorAll('circle[data-quota-level]').length === 2, 'self-heal missing SVG arc with unchanged key');
   } finally {
     env.sandbox.__agClaudeStudio?.destroy();
     env.cleanup();
