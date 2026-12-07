@@ -73,7 +73,6 @@ The **Main conversations only** push setting (`suppressChildNotifications` in `n
 | `pluginCardContextMenu` | `boolean` | `false` | 已识别的已安装插件卡片右键菜单 / Recognized installed plugin card menu |
 | `fileTreeContextMenu` | `boolean` | `false` | 已识别的右侧文件树右键菜单 / Recognized right-side file tree menu |
 | `compactChatLayout` | `boolean` | `false` | 缩短对话消息间距，保留列表和代码排版 / Reduce chat spacing without changing lists or code |
-| `branchEditResend` | `boolean` | `false` | 撤回前确认，不自动重发。草稿恢复失败时，可在原对话保存原文；关闭功能或重载会清除临时备份 / Confirms before reverting; never auto-sends. If draft restoration fails, save the original text in that conversation before disabling the feature or reloading. |
 | `windowUnreadBadge` | `boolean` | `false` | 标题栏显示后台完成数，聚焦即清除 / Title count for chats completed in the background |
 | `quotaAutoRetry` | `boolean` | `true` | 配额耗尽自动重试（支持退避重试与 Claude 风格限额卡片） / Quota exhaustion auto-retry & unified card |
 | `smoothCaret` | `boolean` | `true` | 中文输入法友好的丝滑打字光标 / CJK-friendly smooth typing caret |

@@ -45,7 +45,6 @@
   "pluginCardContextMenu": true,
   "fileTreeContextMenu": true,
   "compactChatLayout": false,
-  "branchEditResend": false,
   "windowUnreadBadge": false,
   "conversationFork": true,
   "thoughtTranslate": true,

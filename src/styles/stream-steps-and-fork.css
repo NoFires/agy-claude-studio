@@ -321,29 +321,3 @@ html[data-ag-cs-style][data-ag-cs-fork="on"] [data-testid="conversation-row-side
 html[data-ag-cs-style][data-ag-cs-fork="on"] [data-testid="conversation-row-sidebar"][data-ag-cs-forked="1"]:hover [data-ag-cs-forked-title="1"]::before {
   opacity: 0.9;
 }
-
-/* Owned only while edit-from-here is enabled. Keep the keyboard target
-   reachable, but don't intercept a pointer until its row is hovered. */
-[data-testid="user-input-step"] > .ag-cs-branch-edit {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--muted-foreground, currentColor);
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-}
-[data-testid="user-input-step"]:hover > .ag-cs-branch-edit,
-[data-testid="user-input-step"] > .ag-cs-branch-edit:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-.ag-cs-branch-edit:focus-visible {
-  outline: 1.5px solid currentColor;
-}

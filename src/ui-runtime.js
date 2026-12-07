@@ -64,7 +64,7 @@
     return cfg.language === 'en' && cfg.palette === 'host' && cfg.homeLayout === 'off' &&
       cfg.stepTimelineStyle === 'off' && cfg.mascot === 'off' && cfg.logoInk === 'host' &&
       cfg.pinRightPane === 'off' && cfg.effortSliderStyle === 'off' &&
-      cfg.compactChatLayout !== true && cfg.branchEditResend !== true && cfg.windowUnreadBadge !== true &&
+      cfg.compactChatLayout !== true && cfg.windowUnreadBadge !== true &&
       cfg.sidebarPolish !== true && cfg.sidebarEmptyCollapse !== true && cfg.sidebarExtensionsSection !== true &&
       ['glassEffect', 'composerRestyle', 'workedForSummary', 'usageStatsEnabled', 'smoothCaret',
         'sidebarRestyle', 'sidebarCompact', 'compactEnhance', 'periodicSelector', 'orchestratorSwitch',
@@ -580,7 +580,6 @@
     syncPluginsSubmenuPinButtons();
     syncPluginDetailTranslateButton();
     syncThoughtTranslateButtons();
-    runtime.syncBranchEditButtons();
     syncConversationForkButtons();
     syncForkedSidebarRows();
     syncLeftSidebar();
@@ -1203,7 +1202,7 @@
           targetEl?.matches?.('button[data-testid="project-header"]')) return false;
       if (cfg.sidebarPolish && ['data-selected', 'aria-current', 'aria-selected'].includes(m.attributeName) &&
           targetEl?.matches?.('[data-testid="conversation-row-sidebar"]')) return false;
-      if (m.attributeName === 'disabled' && (cfg.conversationFork !== false || cfg.branchEditResend === true) && targetEl?.tagName === 'FIELDSET') {
+      if (m.attributeName === 'disabled' && cfg.conversationFork !== false && targetEl?.tagName === 'FIELDSET') {
         return false;
       }
       return !isTrackedHostClassMutation(m, targetEl);
@@ -1809,7 +1808,6 @@
       closeFileLinkMenu,
       clearFileLinkToast,
       teardownConversationFork,
-      runtime.teardownBranchEdit,
       closeScriptOutputCard,
       teardownSmoothCarets,
       clearTurnBadges,

@@ -114,7 +114,7 @@
         id: 'appearance',
         iconKey: 'appearance',
         titleKey: 'grpAppearance',
-        keys: ['glassEffect', 'sidebarGlassOpacity', 'composerRestyle', 'placeholderStyle', 'sidebarRestyle', 'sidebarPolish', 'sidebarEmptyCollapse', 'sidebarExtensionsSection', 'logoInk', 'periodicSelector', 'effortSliderStyle', 'effortAccent'],
+        keys: ['glassEffect', 'sidebarGlassOpacity', 'composerRestyle', 'placeholderStyle', 'sidebarRestyle', 'sidebarPolish', 'sidebarEmptyCollapse', 'logoInk', 'periodicSelector', 'effortSliderStyle', 'effortAccent'],
         subgroups: [
           { beforeKey: 'glassEffect', titleKey: 'subSurfaceSkin' },
           { beforeKey: 'periodicSelector', titleKey: 'subModelWidgets' },
@@ -130,7 +130,7 @@
         id: 'efficiency',
         iconKey: 'efficiency',
         titleKey: 'grpEfficiency',
-        keys: ['compactChatLayout', 'stepTimelineStyle', 'workedForSummary', 'orchestratorSwitch', 'toolbarPluginPin', 'fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu', 'branchEditResend', 'windowUnreadBadge', 'conversationFork', 'quotaAutoRetry', 'compactEnhance', 'compactPreset'],
+        keys: ['compactChatLayout', 'stepTimelineStyle', 'workedForSummary', 'orchestratorSwitch', 'toolbarPluginPin', 'fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu', 'windowUnreadBadge', 'conversationFork', 'quotaAutoRetry', 'compactEnhance', 'compactPreset'],
         subgroups: [
           { beforeKey: 'compactChatLayout', titleKey: 'subReadingClarity' },
           { beforeKey: 'orchestratorSwitch', titleKey: 'subWorkflowTools' },
@@ -158,9 +158,37 @@
         id: 'labs',
         iconKey: 'labs',
         titleKey: 'grpLabs',
-        keys: [],
+        keys: ['sidebarExtensionsSection'],
       },
     ];
+
+    const HIDE_DESC_KEYS = new Set([
+      'pinRightPane',
+      'palette',
+      'homeLayout',
+      'sidebarCompact',
+      'glassEffect',
+      'sidebarGlassOpacity',
+      'composerRestyle',
+      'placeholderStyle',
+      'sidebarRestyle',
+      'sidebarEmptyCollapse',
+      'logoInk',
+      'effortSliderStyle',
+      'effortAccent',
+      'mascot',
+      'smoothCaret',
+      'compactChatLayout',
+      'compactPreset',
+      'language',
+      'translationDepth',
+      'ringMode',
+      'quotaRingStyle',
+      'hudTopBar',
+      'hudBottomBar',
+      'hudRimProgress',
+      'thoughtAutoExpand',
+    ]);
 
     const ALL_SETTINGS_GROUP_IDS = ['basics', 'appearance', 'motion', 'efficiency', 'translation', 'telemetry', 'thought', 'notify', 'updates', 'labs'];
     const SETTINGS_RAIL_DIVIDER_BEFORE = new Set(['telemetry']);
@@ -190,6 +218,7 @@
 
     let activeTab = loadActiveTab();
     const collapsedGroups = loadCollapsedGroups();
+    const expandedClusters = new Set();
 
     let notifyLoaded = false;
     let notifyDirty = false;
