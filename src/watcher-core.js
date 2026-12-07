@@ -211,6 +211,12 @@ async function startWatchController(options = {}) {
             });
             return;
           }
+          if (msg?.action === 'usageCacheLoad' || msg?.action === 'usageCacheSave' || msg?.action === 'listLocalConversations') {
+            await require('./cdp').handleUsageCacheBinding({
+              msg, session, executionContextId, trustedSource, enabled: () => !entry.retired && enabled(),
+            });
+            return;
+          }
           const origin = await require('./cdp').captureBindingDocument(session, trustedSource, executionContextId, false);
           if (!origin?.sameWorld() || entry.retired || !enabled()) return;
           if (msg && msg.action === 'syncPeriodicElements') {

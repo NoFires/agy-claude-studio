@@ -531,8 +531,15 @@
     }
     const ui = uiText(getLang());
     const ok = result.ok === true;
-    const label = !ok ? (result.reason === 'unsupported-platform' ? ui.fileMenuUnsupported || 'Not supported on this platform' : ui.fileMenuActionFailed || 'File action failed') :
-      mode === 'copy-file' ? ui.fileMenuFileCopied || 'File copied' : mode === 'reveal' || mode === 'open-plugin' ? ui.fileMenuRevealed || 'Shown in folder' : ui.fileMenuOpened || 'File opened';
+    const label = !ok
+      ? (result.reason === 'unsupported-platform'
+        ? ui.fileMenuUnsupported || 'Not supported on this platform'
+        : result.reason === 'path-not-allowed'
+          ? ui.fileMenuPathNotAllowed || 'Only workspace paths are allowed for this action'
+          : result.reason === 'not-found'
+            ? ui.fileMenuPathNotFound || 'File or folder not found'
+            : ui.fileMenuActionFailed || 'File action failed')
+      : mode === 'copy-file' ? ui.fileMenuFileCopied || 'File copied' : mode === 'reveal' || mode === 'open-plugin' ? ui.fileMenuRevealed || 'Shown in folder' : ui.fileMenuOpened || 'File opened';
     showFileLinkToast(source, label, !ok);
   }
 

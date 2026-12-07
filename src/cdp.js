@@ -119,6 +119,7 @@ const LEGACY_CONFIG_FILE = path.join(ROOT_DIR, 'config.json');
 const CONFIG_FILE =
   CONFIG_FILE_ENV ||
   (PLUGIN_DATA_DIR ? path.join(PLUGIN_DATA_DIR, 'config.json') : LEGACY_CONFIG_FILE);
+const USAGE_CACHE_FILE = path.join(STATE_DIR, 'usage-cache.json');
 
 function atomicWriteFileSync(filePath, content) {
   const dir = path.dirname(filePath);
@@ -842,15 +843,21 @@ async function listPages(port, { redirect = 'follow' } = {}) {
   return targets.filter(isInjectableTarget);
 }
 
-// Limit the OS bridge to a conversation or IDE workbench, not every local preview.
+// Limit the OS bridge to a conversation, plugins page, usage-eligible route, or IDE workbench.
 function isBindingDocument(page, url, fileAction) {
   if (!isAntigravityPageTarget({ ...page, url })) return false;
   let initial, live;
   try { initial = new URL(page.url); live = new URL(url); } catch { return false; }
   if (initial.protocol !== live.protocol || initial.host !== live.host) return false;
   if (!fileAction) return true;
-  return isLoopbackHttpUrl(url) ? /^\/c\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i.test(live.pathname)
-    : /\/workbench(?:\.desktop)?(?:\.main)?\.html$/i.test(live.pathname);
+  if (!isLoopbackHttpUrl(url)) return /\/workbench(?:\.desktop)?(?:\.main)?\.html$/i.test(live.pathname);
+  if (fileAction === 'plugin') {
+    return /^\/(?:customizations(?:\/[a-z0-9_-]+)?|plugins(?:\/[a-z0-9_-]+)?)\/?$/i.test(live.pathname);
+  }
+  if (fileAction === 'usage') {
+    return /^\/(?:$|c\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$|customizations(?:\/[a-z0-9_-]+)?\/?$|plugins(?:\/[a-z0-9_-]+)?\/?$)/i.test(live.pathname);
+  }
+  return /^\/c\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i.test(live.pathname);
 }
 
 // Runtime supplies the world/frame mapping; never take either ID from the binding payload.
@@ -993,7 +1000,8 @@ async function handleFileMenuBinding({ msg, session, executionContextId, trusted
   const { requestId, mode } = msg || {};
   if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(requestId) ||
       typeof mode !== 'string' || mode.length > 20 || !enabled()) return;
-  const origin = await captureBindingDocument(session, trustedSource, executionContextId);
+  const strictMode = msg?.source === 'plugin' ? 'plugin' : true;
+  const origin = await captureBindingDocument(session, trustedSource, executionContextId, strictMode);
   if (!origin || !origin.sameWorld() || !enabled()) return;
   const stillCurrent = async () => enabled() && await origin.current() && enabled();
   // A renderer payload cannot authorize an artifact directory by supplying someone else's conversation ID.
@@ -1002,13 +1010,351 @@ async function handleFileMenuBinding({ msg, session, executionContextId, trusted
   let result;
   try {
     const perform = action || (await import('../sidecars/studio/server/file-menu.mjs')).performFileMenuAction;
-    result = await perform(msg, { stillCurrent, conversationId, fallbackWorkspaceUris });
+    result = await perform(msg, {
+      stillCurrent,
+      conversationId,
+      fallbackWorkspaceUris,
+      allowExternalChatActions: msg?.source === 'chat',
+    });
   } catch { result = { ok: false, reason: 'unavailable' }; }
   if (!await stillCurrent()) return;
   const reply = { requestId, mode, ok: result.ok === true };
   if (result.reason) reply.reason = result.reason;
   if (mode === 'list-tools' && reply.ok) reply.tools = result.tools;
   await origin.evaluate('window.__agClaudeStudio?.onFileLinkActionResult?.(' + JSON.stringify(reply) + ')');
+}
+
+const USAGE_CACHE_MAX_DELETED = 2000;
+const USAGE_CACHE_MAX_TOTAL = 10000;
+const USAGE_CACHE_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const usageCacheWriteChains = new Map();
+
+function isSafeCacheKey(key, maxLen = 128) {
+  return typeof key === 'string' && key.length > 0 && key.length <= maxLen && !USAGE_CACHE_FORBIDDEN_KEYS.has(key);
+}
+
+function nonNegNum(val) {
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function sanitizeUsageCacheRecord(raw, fallbackId = '') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (!raw.days || typeof raw.days !== 'object' || Array.isArray(raw.days)) return null;
+  const days = Object.create(null);
+  let dayCount = 0;
+  for (const [dk, dayRaw] of Object.entries(raw.days)) {
+    if (dayCount >= 2000) break;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dk) || !dayRaw || typeof dayRaw !== 'object' || Array.isArray(dayRaw)) continue;
+    const hours = new Array(24).fill(0);
+    if (Array.isArray(dayRaw.hours)) {
+      for (let h = 0; h < 24; h += 1) hours[h] = Math.floor(nonNegNum(dayRaw.hours[h]));
+    }
+    const models = Object.create(null);
+    if (dayRaw.models && typeof dayRaw.models === 'object' && !Array.isArray(dayRaw.models)) {
+      let modelCount = 0;
+      for (const [mId, mRaw] of Object.entries(dayRaw.models)) {
+        if (modelCount >= 100) break;
+        if (!isSafeCacheKey(mId, 160) || !mRaw || typeof mRaw !== 'object' || Array.isArray(mRaw)) continue;
+        models[mId] = {
+          input: nonNegNum(mRaw.input),
+          output: nonNegNum(mRaw.output),
+          cacheRead: nonNegNum(mRaw.cacheRead),
+          cacheWrite: nonNegNum(mRaw.cacheWrite),
+          total: nonNegNum(mRaw.total),
+          calls: Math.floor(nonNegNum(mRaw.calls)),
+        };
+        modelCount += 1;
+      }
+    }
+    days[dk] = {
+      calls: Math.floor(nonNegNum(dayRaw.calls)),
+      input: nonNegNum(dayRaw.input),
+      output: nonNegNum(dayRaw.output),
+      cacheRead: nonNegNum(dayRaw.cacheRead),
+      cacheWrite: nonNegNum(dayRaw.cacheWrite),
+      total: nonNegNum(dayRaw.total),
+      hours,
+      models,
+    };
+    dayCount += 1;
+  }
+  const cascadeId = typeof raw.cascadeId === 'string' && raw.cascadeId.length <= 128 ? raw.cascadeId : fallbackId;
+  const out = {
+    cascadeId,
+    stepCount: Math.floor(nonNegNum(raw.stepCount)),
+    summaryStepCount: Math.floor(nonNegNum(raw.summaryStepCount)),
+    lastModifiedSec: Math.floor(nonNegNum(raw.lastModifiedSec)),
+    subagent: Boolean(raw.subagent),
+    calls: Math.floor(nonNegNum(raw.calls)),
+    days,
+  };
+  if (typeof raw.homeVersion === 'string' && raw.homeVersion.length <= 200) out.homeVersion = raw.homeVersion;
+  if (raw.deleted === true) out.deleted = true;
+  if (raw.orphanLocal === true) out.orphanLocal = true;
+  return out;
+}
+
+function readUsageCacheEnvelopeStrict(filePath = USAGE_CACHE_FILE) {
+  const conversations = Object.create(null);
+  const tombstones = Object.create(null);
+  let rawText;
+  try {
+    rawText = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { conversations, tombstones };
+    throw err;
+  }
+  const parsed = parseJsonText(rawText);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('invalid_usage_cache_payload');
+  }
+  const source = parsed.conversations && typeof parsed.conversations === 'object' && !Array.isArray(parsed.conversations)
+    ? parsed.conversations
+    : parsed;
+  for (const [id, raw] of Object.entries(source)) {
+    if (!isSafeCacheKey(id)) continue;
+    const clean = sanitizeUsageCacheRecord(raw, id);
+    if (clean) conversations[id] = clean;
+  }
+  if (parsed.tombstones && typeof parsed.tombstones === 'object' && !Array.isArray(parsed.tombstones)) {
+    for (const [id, ts] of Object.entries(parsed.tombstones)) {
+      if (!isSafeCacheKey(id)) continue;
+      const n = Math.floor(nonNegNum(ts));
+      if (n > 0) tombstones[id] = n;
+    }
+  }
+  return { conversations, tombstones };
+}
+
+function readUsageCache(filePath = USAGE_CACHE_FILE) {
+  try {
+    return readUsageCacheEnvelopeStrict(filePath).conversations;
+  } catch {
+    return Object.create(null);
+  }
+}
+
+function writeFileStrictAtomicSync(filePath, content) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        fs.renameSync(tmpPath, filePath);
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (err?.code !== 'EPERM' && err?.code !== 'EBUSY') break;
+      }
+    }
+    throw lastErr || new Error('atomic_rename_failed');
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+}
+
+function isIncomingUsageFresh(existing, incoming) {
+  if (!existing) return true;
+  const exMod = Number(existing.lastModifiedSec || 0);
+  const inMod = Number(incoming.lastModifiedSec || 0);
+  if (inMod > exMod) return true;
+  if (inMod < exMod) return false;
+  const exCalls = Number(existing.calls || 0);
+  const inCalls = Number(incoming.calls || 0);
+  return inCalls >= exCalls;
+}
+
+function mergeAndSaveUsageCacheSync(patch, filePath = USAGE_CACHE_FILE) {
+  const { conversations: merged, tombstones } = readUsageCacheEnvelopeStrict(filePath);
+  const removedSet = new Set();
+  if (Array.isArray(patch?.removed)) {
+    for (const id of patch.removed) {
+      if (!isSafeCacheKey(id)) continue;
+      // Only remove pruned deleted or zero-call records so a stale window cannot erase an active record.
+      if (!Object.hasOwn(merged, id) || merged[id].deleted === true || Number(merged[id].calls || 0) === 0) {
+        if (Object.hasOwn(merged, id)) {
+          tombstones[id] = Math.max(Number(tombstones[id] || 0), Number(merged[id].lastModifiedSec || 0), 1);
+        }
+        removedSet.add(id);
+        delete merged[id];
+      }
+    }
+  }
+  const upsertSet = new Set();
+  if (patch?.upsert && typeof patch.upsert === 'object' && !Array.isArray(patch.upsert)) {
+    for (const [id, raw] of Object.entries(patch.upsert)) {
+      if (!isSafeCacheKey(id) || removedSet.has(id)) continue;
+      const clean = sanitizeUsageCacheRecord(raw, id);
+      if (!clean) continue;
+      // Reject stale upserts that would resurrect a pruned/removed record.
+      if (!Object.hasOwn(merged, id) && Object.hasOwn(tombstones, id) && Number(clean.lastModifiedSec || 0) <= Number(tombstones[id] || 0)) {
+        continue;
+      }
+      if (Object.hasOwn(merged, id) && !isIncomingUsageFresh(merged[id], clean)) continue;
+      delete tombstones[id];
+      merged[id] = clean;
+      upsertSet.add(id);
+    }
+  }
+  if (patch?.deletedFlags && typeof patch.deletedFlags === 'object' && !Array.isArray(patch.deletedFlags)) {
+    for (const [id, flag] of Object.entries(patch.deletedFlags)) {
+      if (!isSafeCacheKey(id) || removedSet.has(id) || upsertSet.has(id)) continue;
+      if (Object.hasOwn(merged, id)) {
+        const next = { ...merged[id] };
+        if (flag === true) next.deleted = true;
+        else delete next.deleted;
+        merged[id] = next;
+      }
+    }
+  }
+  const deleted = [];
+  for (const [id, rec] of Object.entries(merged)) {
+    if (rec.deleted) deleted.push([id, Number(rec.lastModifiedSec || 0)]);
+  }
+  if (deleted.length > USAGE_CACHE_MAX_DELETED) {
+    deleted.sort((a, b) => a[1] - b[1]);
+    for (let i = 0; i < deleted.length - USAGE_CACHE_MAX_DELETED; i += 1) {
+      const [id, mod] = deleted[i];
+      tombstones[id] = Math.max(Number(tombstones[id] || 0), mod, 1);
+      delete merged[id];
+    }
+  }
+  const allEntries = Object.entries(merged);
+  if (allEntries.length > USAGE_CACHE_MAX_TOTAL) {
+    allEntries.sort((a, b) => {
+      const delDiff = (b[1].deleted ? 1 : 0) - (a[1].deleted ? 1 : 0);
+      if (delDiff !== 0) return delDiff;
+      return Number(a[1].lastModifiedSec || 0) - Number(b[1].lastModifiedSec || 0);
+    });
+    for (let i = 0; i < allEntries.length - USAGE_CACHE_MAX_TOTAL; i += 1) {
+      const [id, rec] = allEntries[i];
+      tombstones[id] = Math.max(Number(tombstones[id] || 0), Number(rec.lastModifiedSec || 0), 1);
+      delete merged[id];
+    }
+  }
+  const tombEntries = Object.entries(tombstones);
+  if (tombEntries.length > USAGE_CACHE_MAX_DELETED) {
+    tombEntries.sort((a, b) => Number(a[1] || 0) - Number(b[1] || 0));
+    for (let i = 0; i < tombEntries.length - USAGE_CACHE_MAX_DELETED; i += 1) {
+      delete tombstones[tombEntries[i][0]];
+    }
+  }
+  const payload = JSON.stringify({
+    schemaVersion: 1,
+    updatedAt: Date.now(),
+    conversations: merged,
+    tombstones,
+  });
+  writeFileStrictAtomicSync(filePath, payload);
+  return { ok: true, count: Object.keys(merged).length };
+}
+
+function mergeAndSaveUsageCache(patch, filePath = USAGE_CACHE_FILE) {
+  const key = path.resolve(filePath);
+  const prev = usageCacheWriteChains.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(() => mergeAndSaveUsageCacheSync(patch, filePath));
+  usageCacheWriteChains.set(key, next);
+  const cleanup = () => {
+    if (usageCacheWriteChains.get(key) === next) usageCacheWriteChains.delete(key);
+  };
+  next.then(cleanup, cleanup);
+  return next;
+}
+
+function resolveHostConversationsDir({ env = process.env, homeDir = os.homedir() } = {}) {
+  const appData = expandedPath(env?.ANTIGRAVITY_APP_DATA_DIR);
+  if (appData) return path.join(path.resolve(appData), 'conversations');
+  return path.join(homeDir, '.gemini', 'antigravity', 'conversations');
+}
+
+// Read-only directory metadata scan: ONLY inspects filenames (UUID) and fs.stat mtime/size.
+// NEVER opens or reads any SQLite .db or .pb conversation file contents.
+function listLocalConversationFilesWithStatus(conversationsDir = resolveHostConversationsDir()) {
+  const byId = new Map();
+  let hadStatError = false;
+  try {
+    if (!conversationsDir) return { ok: true, complete: true, files: [] };
+    let entries;
+    try {
+      entries = fs.readdirSync(conversationsDir, { withFileTypes: true });
+    } catch (err) {
+      if (err?.code === 'ENOENT') return { ok: true, complete: true, files: [] };
+      return { ok: false, complete: false, files: [] };
+    }
+    for (const ent of entries) {
+      if (!ent || ent.isDirectory() || ent.isSymbolicLink()) continue;
+      const m = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(db|pb)$/i.exec(ent.name);
+      if (!m) continue;
+      const id = m[1].toLowerCase();
+      const ext = m[2].toLowerCase();
+      let st;
+      try {
+        st = fs.statSync(path.join(conversationsDir, ent.name));
+      } catch {
+        hadStatError = true;
+        continue;
+      }
+      if (!st.isFile()) continue;
+      const mtimeSec = Math.floor(Number(st.mtimeMs || 0) / 1000);
+      const size = Math.floor(Number(st.size || 0));
+      const existing = byId.get(id);
+      if (!existing || (ext === 'db' && existing.ext !== 'db') || mtimeSec > existing.mtimeSec) {
+        byId.set(id, { id, mtimeSec, size, ext });
+      }
+    }
+  } catch {
+    return { ok: false, complete: false, files: [] };
+  }
+  const truncated = byId.size > 5000;
+  const files = Array.from(byId.values())
+    .sort((a, b) => b.mtimeSec - a.mtimeSec)
+    .slice(0, 5000)
+    .map(({ id, mtimeSec, size }) => ({ id, mtimeSec, size }));
+  return { ok: true, complete: !hadStatError && !truncated, files };
+}
+
+function listLocalConversationFiles(conversationsDir = resolveHostConversationsDir()) {
+  return listLocalConversationFilesWithStatus(conversationsDir).files;
+}
+
+async function handleUsageCacheBinding({
+  msg, session, executionContextId, trustedSource, enabled,
+  usageCacheFile = USAGE_CACHE_FILE,
+  conversationsDir = resolveHostConversationsDir(),
+}) {
+  const action = msg?.action;
+  const requestId = msg?.requestId;
+  if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(requestId) || !enabled()) return;
+  const origin = await captureBindingDocument(session, trustedSource, executionContextId, 'usage');
+  if (!origin || !origin.sameWorld() || !enabled()) return;
+  let reply;
+  try {
+    if (action === 'usageCacheLoad') {
+      const { conversations: records } = readUsageCacheEnvelopeStrict(usageCacheFile);
+      reply = { requestId, action: 'load', ok: true, records };
+    } else if (action === 'usageCacheSave') {
+      const res = await mergeAndSaveUsageCache({
+        upsert: msg.upsert,
+        deletedFlags: msg.deletedFlags,
+        removed: msg.removed,
+      }, usageCacheFile);
+      reply = { requestId, action: 'save', ok: Boolean(res?.ok), count: Number(res?.count || 0) };
+    } else if (action === 'listLocalConversations') {
+      const listed = listLocalConversationFilesWithStatus(conversationsDir);
+      reply = { requestId, action: 'listLocal', ok: listed.ok, complete: listed.complete, files: listed.files };
+    } else {
+      return;
+    }
+  } catch {
+    reply = { requestId, action, ok: false };
+  }
+  if (!origin.sameWorld() || !enabled()) return;
+  await origin.evaluate('window.__agClaudeStudio?.onUsageCacheResult?.(' + JSON.stringify(reply) + ')').catch(() => {});
 }
 
 class CdpSession {
@@ -2672,6 +3018,7 @@ module.exports = {
   LOCK_FILE,
   LEGACY_CONFIG_FILE,
   CONFIG_FILE,
+  USAGE_CACHE_FILE,
   CURRENT_CONFIG_SCHEMA_VERSION,
   DEFAULT_CONFIG,
   CONFIG_VALIDATORS,
@@ -2703,6 +3050,12 @@ module.exports = {
   trackBindingSource,
   captureBindingDocument,
   handleFileMenuBinding,
+  sanitizeUsageCacheRecord,
+  readUsageCache,
+  mergeAndSaveUsageCache,
+  resolveHostConversationsDir,
+  listLocalConversationFiles,
+  handleUsageCacheBinding,
   isInjectableTarget,
   listPages,
   detectAntigravityProcess,

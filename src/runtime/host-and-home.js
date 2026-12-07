@@ -556,27 +556,77 @@
   const fullReadsByService = new WeakMap();
   const fullWaiters = [];
   let activeFullReads = 0;
-  function readFullTrajectory(svc, cascadeId, shouldContinue) {
+  function readFullTrajectory(svc, cascadeId, shouldContinue, timeoutMs = 0) {
     let fullReads = fullReadsByService.get(svc);
     if (!fullReads) fullReadsByService.set(svc, (fullReads = new Map()));
-    if (fullReads.has(cascadeId)) return fullReads.get(cascadeId);
     const hasCancel = typeof shouldContinue === 'function';
+    const hasTimeout = Number(timeoutMs) > 0;
+    if (!hasTimeout && fullReads.has(cascadeId)) return fullReads.get(cascadeId);
     const alive = () => !runtime.destroyed && (!hasCancel || shouldContinue());
     if (!alive()) return Promise.resolve(null);
     const pending = (async () => {
-      if (activeFullReads >= 2) await new Promise((resolve) => fullWaiters.push(resolve));
-      else activeFullReads++;
-      try {
-        return alive() ? await svc.getCascadeTrajectory({ cascadeId }) : null;
-      } finally {
+      const deadline = hasTimeout ? Date.now() + timeoutMs : 0;
+      let acquired = false;
+      if (activeFullReads >= 2) {
+        acquired = await new Promise((resolve) => {
+          let waitTimer = null;
+          const waiter = () => {
+            if (waitTimer) clearTimeout(waitTimer);
+            resolve(true);
+          };
+          fullWaiters.push(waiter);
+          if (hasTimeout) {
+            const rem = Math.max(1, deadline - Date.now());
+            waitTimer = setTimeout(() => {
+              const idx = fullWaiters.indexOf(waiter);
+              if (idx >= 0) fullWaiters.splice(idx, 1);
+              resolve(false);
+            }, rem);
+          }
+        });
+        if (!acquired) return null;
+      } else {
+        activeFullReads++;
+        acquired = true;
+      }
+      let released = false;
+      const releaseSlot = () => {
+        if (released || !acquired) return;
+        released = true;
         const next = fullWaiters.shift();
         if (next) next();
         else activeFullReads--;
+      };
+      try {
+        if (!alive()) return null;
+        if (!hasTimeout) return await svc.getCascadeTrajectory({ cascadeId });
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return null;
+        let timer = null;
+        const rpc = Promise.resolve().then(() => svc.getCascadeTrajectory({ cascadeId }));
+        rpc.catch(() => {});
+        try {
+          return await Promise.race([
+            rpc,
+            new Promise((resolve) => {
+              timer = setTimeout(() => {
+                releaseSlot();
+                resolve(null);
+              }, remaining);
+            }),
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      } finally {
+        releaseSlot();
       }
-    })().finally(() => {
+    })();
+    const cleanup = () => {
       if (fullReads.get(cascadeId) === pending) fullReads.delete(cascadeId);
-    });
-    if (!hasCancel) fullReads.set(cascadeId, pending);
+    };
+    pending.then(cleanup, cleanup);
+    if (!hasCancel && !hasTimeout) fullReads.set(cascadeId, pending);
     return pending;
   }
 
@@ -612,7 +662,7 @@
 
     if (typeof h?.svc?.getCascadeTrajectory === 'function') {
       try {
-        const res = await readFullTrajectory(h.svc, cascadeId, opts.shouldContinue);
+        const res = await readFullTrajectory(h.svc, cascadeId, opts.shouldContinue, opts.fullTimeoutMs || 0);
         const traj = res?.response?.trajectory || res?.trajectory || res;
         if (
           res &&
@@ -804,11 +854,27 @@
     return '';
   }
 
-  // ── Usage Rollup Store (Incremental localStorage cache + live refresh) ──
+  // ── Usage Rollup Store (Incremental localStorage + cross-restart plugin_data JSON cache) ──
   const usageRecords = new Map(); // cascadeId -> record
   const dirtyUsageIds = new Set();
   const deletedFlagMutations = new Map(); // id -> boolean (deleted flag patch only, preserves newer disk counts)
   const removedUsageIds = new Set();
+  const persistUpsert = new Map();
+  const persistDeletedFlags = new Map();
+  const persistRemoved = new Set();
+  const pendingUsageBridge = new Map(); // requestId -> { resolve, timer }
+  let nextUsageBridgeId = 0;
+  let persistentCacheLoaded = false;
+  let persistentLoadPromise = null;
+  let persistSaveInFlight = false;
+  let persistRetryTimer = null;
+  let persistRetryAttempts = 0;
+  const localConversationFiles = new Map(); // cascadeId -> { mtimeSec, size }
+  let localFilesLoaded = false;
+  let localFilesComplete = false;
+  let localFilesRevision = 0;
+  let lastLocalFilesScanAt = 0;
+  let localFilesScanPromise = null;
   const deferredUsage = new Map(); // id -> { version, retryAt }; never a synthetic zero record
   const manualFailedUsage = new Map(); // id -> { version, retryAt }; suppresses ghost/unreadable manual failures during cooldown
   let homeVisitUsed = 0;
@@ -827,6 +893,199 @@
   let modelsExpanded = false;
   let lastPanelRenderKey = '';
 
+  function hasUsageBridge() {
+    const bindingName = runtime.cfg?.binding;
+    return !runtime.destroyed && Boolean(bindingName && typeof window !== 'undefined' && typeof window[bindingName] === 'function');
+  }
+
+  function sendUsageBridge(payload, timeoutMs = 4000) {
+    if (!hasUsageBridge()) return Promise.resolve(null);
+    const send = window[runtime.cfg.binding];
+    const requestId = 'uc-' + Date.now() + '-' + (++nextUsageBridgeId);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (pendingUsageBridge.delete(requestId)) resolve(null);
+      }, timeoutMs);
+      pendingUsageBridge.set(requestId, { resolve, timer });
+      try {
+        send(JSON.stringify({ ...payload, requestId }));
+      } catch {
+        clearTimeout(timer);
+        pendingUsageBridge.delete(requestId);
+        resolve(null);
+      }
+    });
+  }
+
+  function onUsageCacheResult(result) {
+    const id = result?.requestId;
+    if (!id) return;
+    const pending = pendingUsageBridge.get(id);
+    if (!pending) return;
+    pendingUsageBridge.delete(id);
+    clearTimeout(pending.timer);
+    pending.resolve(result);
+  }
+
+  function teardownUsageCacheBridge() {
+    if (persistRetryTimer) {
+      clearTimeout(persistRetryTimer);
+      persistRetryTimer = null;
+    }
+    persistRetryAttempts = 0;
+    for (const [id, pending] of pendingUsageBridge.entries()) {
+      clearTimeout(pending.timer);
+      pendingUsageBridge.delete(id);
+      try { pending.resolve(null); } catch {}
+    }
+  }
+
+  function hasPendingPersistDelta() {
+    return persistUpsert.size > 0 || persistDeletedFlags.size > 0 || persistRemoved.size > 0;
+  }
+
+  function schedulePersistRetry() {
+    if (runtime.destroyed || persistRetryTimer || !hasPendingPersistDelta() || persistRetryAttempts >= 4) return;
+    persistRetryAttempts += 1;
+    const delay = Math.min(8000, 1500 * persistRetryAttempts);
+    persistRetryTimer = setTimeout(() => {
+      persistRetryTimer = null;
+      if (!runtime.destroyed && hasPendingPersistDelta()) void flushPersistentUsageCache();
+    }, delay);
+  }
+
+  async function flushPersistentUsageCache() {
+    if (runtime.destroyed || persistSaveInFlight || !hasPendingPersistDelta()) return;
+    if (!hasUsageBridge()) return;
+    if (persistRetryTimer) {
+      clearTimeout(persistRetryTimer);
+      persistRetryTimer = null;
+    }
+    persistSaveInFlight = true;
+    try {
+      while (!runtime.destroyed && hasPendingPersistDelta()) {
+        const upsertEntries = Array.from(persistUpsert.entries());
+        const deletedEntries = Array.from(persistDeletedFlags.entries());
+        const removedList = Array.from(persistRemoved.values());
+        persistUpsert.clear();
+        persistDeletedFlags.clear();
+        persistRemoved.clear();
+        const res = await sendUsageBridge({
+          action: 'usageCacheSave',
+          upsert: upsertEntries.length ? Object.fromEntries(upsertEntries) : undefined,
+          deletedFlags: deletedEntries.length ? Object.fromEntries(deletedEntries) : undefined,
+          removed: removedList.length ? removedList : undefined,
+        }, 6000);
+        if (!res?.ok) {
+          for (const id of removedList) {
+            if (!persistUpsert.has(id)) persistRemoved.add(id);
+          }
+          for (const [id, flag] of deletedEntries) {
+            if (!persistRemoved.has(id) && !persistUpsert.has(id) && !persistDeletedFlags.has(id)) {
+              persistDeletedFlags.set(id, flag);
+            }
+          }
+          for (const [id, rec] of upsertEntries) {
+            if (!persistRemoved.has(id) && !persistUpsert.has(id)) persistUpsert.set(id, rec);
+          }
+          schedulePersistRetry();
+          break;
+        }
+        persistRetryAttempts = 0;
+      }
+    } finally {
+      persistSaveInFlight = false;
+    }
+  }
+
+  function ensurePersistentUsageCacheLoaded() {
+    if (persistentCacheLoaded || runtime.destroyed) return Promise.resolve(persistentCacheLoaded);
+    if (persistentLoadPromise) return persistentLoadPromise;
+    const bindingName = runtime.cfg?.binding;
+    const send = bindingName && typeof window !== 'undefined' ? window[bindingName] : null;
+    if (typeof send !== 'function') return Promise.resolve(false);
+    persistentLoadPromise = sendUsageBridge({ action: 'usageCacheLoad' }, 5000).then((res) => {
+      if (!res?.ok || !res.records || typeof res.records !== 'object') return false;
+      persistentCacheLoaded = true;
+      let imported = false;
+      for (const [id, rec] of Object.entries(res.records)) {
+        if (!rec || !rec.days || removedUsageIds.has(id) || persistRemoved.has(id)) continue;
+        const existing = usageRecords.get(id);
+        if (!existing) {
+          usageRecords.set(id, rec);
+          imported = true;
+        } else if (!dirtyUsageIds.has(id) && !persistUpsert.has(id)) {
+          const diskBetter =
+            (hasHistoricalUsage(rec) && !hasHistoricalUsage(existing)) ||
+            Number(rec.lastModifiedSec || 0) > Number(existing.lastModifiedSec || 0) ||
+            Number(rec.calls || 0) > Number(existing.calls || 0);
+          if (diskBetter) {
+            usageRecords.set(id, rec);
+            imported = true;
+          }
+        }
+      }
+      // Migrate legacy localStorage records ONLY when plugin_data/usage-cache.json is empty
+      // so stale localStorage entries never resurrect records already pruned on disk.
+      if (Object.keys(res.records).length === 0) {
+        for (const [id, rec] of usageRecords.entries()) {
+          if (hasHistoricalUsage(rec) && !persistRemoved.has(id)) {
+            persistUpsert.set(id, rec);
+          }
+        }
+      }
+      if (imported) {
+        usageHasData = true;
+        usageRevision++;
+        if (!runtime.destroyed && wasHero && runtime.cfg.homeLayout === 'studio') renderHomePanel();
+      }
+      if (hasPendingPersistDelta()) void flushPersistentUsageCache();
+      return true;
+    }).catch(() => false).finally(() => {
+      persistentLoadPromise = null;
+    });
+    return persistentLoadPromise;
+  }
+
+  function refreshLocalConversationFiles(force = false) {
+    if (runtime.destroyed) return Promise.resolve(false);
+    const now = Date.now();
+    if (!force && lastLocalFilesScanAt > 0 && now - lastLocalFilesScanAt < 15000) {
+      return Promise.resolve(false);
+    }
+    if (localFilesScanPromise) return localFilesScanPromise;
+    const bindingName = runtime.cfg?.binding;
+    const send = bindingName && typeof window !== 'undefined' ? window[bindingName] : null;
+    if (typeof send !== 'function') return Promise.resolve(false);
+    localFilesScanPromise = sendUsageBridge({ action: 'listLocalConversations' }, 5000).then((res) => {
+      if (!res?.ok || !Array.isArray(res.files)) return false;
+      localFilesLoaded = true;
+      localFilesComplete = res.complete !== false;
+      lastLocalFilesScanAt = Date.now();
+      let changed = res.files.length !== localConversationFiles.size;
+      const next = new Map();
+      for (const f of res.files) {
+        if (!f || typeof f.id !== 'string') continue;
+        const entry = { mtimeSec: Number(f.mtimeSec || 0), size: Number(f.size || 0) };
+        next.set(f.id, entry);
+        if (!changed) {
+          const prev = localConversationFiles.get(f.id);
+          if (!prev || prev.mtimeSec !== entry.mtimeSec || prev.size !== entry.size) changed = true;
+        }
+      }
+      if (changed) {
+        localConversationFiles.clear();
+        for (const [k, v] of next.entries()) localConversationFiles.set(k, v);
+        localFilesRevision++;
+        if (!runtime.destroyed && wasHero && runtime.cfg.homeLayout === 'studio') renderHomePanel();
+      }
+      return true;
+    }).catch(() => false).finally(() => {
+      localFilesScanPromise = null;
+    });
+    return localFilesScanPromise;
+  }
+
   function loadUsageCache() {
     try {
       const raw = JSON.parse(localStorage.getItem(STORAGE_USAGE_CACHE_KEY) || '{}');
@@ -840,7 +1099,30 @@
   }
 
   function saveUsageCache() {
-    if (!usageCacheDirty) return;
+    if (!usageCacheDirty) {
+      if (hasPendingPersistDelta() && !persistSaveInFlight) void flushPersistentUsageCache();
+      return;
+    }
+    // Stage incremental deltas for cross-restart plugin_data/usage-cache.json persistence.
+    for (const id of removedUsageIds) {
+      persistUpsert.delete(id);
+      persistDeletedFlags.delete(id);
+      persistRemoved.add(id);
+    }
+    for (const [id, isDeleted] of deletedFlagMutations.entries()) {
+      if (!persistRemoved.has(id) && !persistUpsert.has(id)) {
+        persistDeletedFlags.set(id, isDeleted);
+      }
+    }
+    for (const id of dirtyUsageIds) {
+      if (removedUsageIds.has(id)) continue;
+      const rec = usageRecords.get(id);
+      if (rec) {
+        persistRemoved.delete(id);
+        persistDeletedFlags.delete(id);
+        persistUpsert.set(id, rec);
+      }
+    }
     try {
       let disk = {};
       try {
@@ -881,7 +1163,13 @@
         usageHasData = true;
         usageRevision++;
       }
-    } catch {}
+    } catch {
+      dirtyUsageIds.clear();
+      deletedFlagMutations.clear();
+      removedUsageIds.clear();
+      usageCacheDirty = false;
+    }
+    if (hasPendingPersistDelta()) void flushPersistentUsageCache();
   }
 
   loadUsageCache();
@@ -900,8 +1188,10 @@
   function homeUsageVersion(id, sum) {
     const cloud = isCloudUsage(id, sum);
     const ts = sum.lastModifiedTime;
-    return [cloud ? '' : sum.stepCount, ts?.seconds != null ? ts.seconds + ':' + (ts.nanos || 0) : ts,
-      sum.status, cloud].join('|');
+    const base = [cloud ? '' : sum.stepCount, ts?.seconds != null ? ts.seconds + ':' + (ts.nanos || 0) : ts,
+      sum.status, cloud];
+    if (sum?.orphanLocal) base.push(Number(sum.size || 0));
+    return base.join('|');
   }
 
   function isCurrentUsage(id, sum) {
@@ -916,6 +1206,7 @@
     const previous = usageRecords.get(id);
     if (!rec || (!hasHistoricalUsage(rec) && hasHistoricalUsage(previous))) return false;
     if (sum) rec.homeVersion = homeUsageVersion(id, sum);
+    if (sum?.orphanLocal) rec.orphanLocal = true;
     deferredUsage.delete(id);
     if (manualFailedUsage.delete(id)) manualFailedRevision++;
     if (rec.homeVersion !== previous?.homeVersion || rec.calls !== previous?.calls ||
@@ -939,8 +1230,29 @@
     return raw?.summary && typeof raw.summary === 'object' ? raw.summary : raw;
   }
 
+  function makeOrphanSummary(file) {
+    if (!file) return null;
+    return {
+      lastModifiedTime: file.mtimeSec || 0,
+      size: Number(file.size || 0),
+      stepCount: 0,
+      orphanLocal: true,
+      annotations: { archived: true },
+    };
+  }
+
   function homeSummaries(state) {
     return { ...state?.cascadeTrajectorySummaries, ...state?.trajectorySummaries?.summaries };
+  }
+
+  function allHomeSummaries(state) {
+    const combined = homeSummaries(state);
+    for (const [id, file] of localConversationFiles.entries()) {
+      if (!Object.hasOwn(combined, id)) {
+        combined[id] = makeOrphanSummary(file);
+      }
+    }
+    return combined;
   }
 
   function isUnsyncedUsage(id, sum, includeArchived = false) {
@@ -995,6 +1307,97 @@
   const HOME_VISIT_SCAN_CAP = 48;
   const HISTORY_SYNC_SAVE_BATCH = 5;
   const HISTORY_SYNC_SAVE_MS = 1500;
+  const LARGE_LOCAL_CONVO_BYTES = 8 * 1024 * 1024;
+  const LARGE_LOCAL_CONVO_STEPS = 1000;
+
+  function canUseSameOriginMetadataRpc() {
+    if (typeof fetch !== 'function' || typeof location !== 'object' || typeof localStorage === 'undefined') return false;
+    const proto = String(location.protocol || '');
+    const host = String(location.hostname || '').toLowerCase();
+    if (!/^https?:$/i.test(proto) || (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]')) return false;
+    try {
+      return Boolean(localStorage.getItem('agy_session_csrf_token'));
+    } catch {
+      return false;
+    }
+  }
+
+  function canCallGeneratorMetadataLight(h) {
+    return typeof h?.svc?.getCascadeTrajectoryGeneratorMetadata === 'function' || canUseSameOriginMetadataRpc();
+  }
+
+  async function fetchGeneratorMetadataPage(id, h, pageToken, timeoutMs) {
+    if (typeof h?.svc?.getCascadeTrajectoryGeneratorMetadata === 'function') {
+      const req = pageToken ? { cascadeId: id, pageToken } : { cascadeId: id };
+      let timer = null;
+      const rpc = Promise.resolve().then(() => h.svc.getCascadeTrajectoryGeneratorMetadata(req));
+      rpc.catch(() => {});
+      try {
+        const res = await Promise.race([
+          rpc,
+          new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+        ]);
+        return res?.response || res;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    if (!canUseSameOriginMetadataRpc()) return null;
+    let csrf = '';
+    try {
+      csrf = String(localStorage.getItem('agy_session_csrf_token') || '').trim();
+    } catch {}
+    if (!csrf) return null;
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const req = pageToken ? { cascadeId: id, pageToken } : { cascadeId: id };
+      const res = await fetch('/exa.language_server_pb.LanguageServerService/GetCascadeTrajectoryGeneratorMetadata', {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': csrf,
+          'x-codeium-csrf-token': csrf,
+        },
+        body: JSON.stringify(req),
+        signal: ctrl?.signal,
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function fetchGeneratorMetadataLight(id, h, timeoutMs = 8000, shouldContinue = null) {
+    const allGm = [];
+    let pageToken = '';
+    const seenTokens = new Set();
+    for (let page = 0; page < 20; page += 1) {
+      if (typeof shouldContinue === 'function' && !shouldContinue()) return null;
+      const body = await fetchGeneratorMetadataPage(id, h, pageToken, timeoutMs);
+      if (!body || typeof body !== 'object') return page === 0 ? null : { generatorMetadata: allGm, nextPageToken: pageToken || 'interrupted' };
+      const gm = Array.isArray(body.generatorMetadata) ? body.generatorMetadata : [];
+      for (let i = 0; i < gm.length; i += 1) allGm.push(gm[i]);
+      const next = typeof body.nextPageToken === 'string' ? body.nextPageToken : '';
+      if (!next) return { generatorMetadata: allGm, nextPageToken: '' };
+      if (seenTokens.has(next)) return { generatorMetadata: allGm, nextPageToken: next };
+      seenTokens.add(next);
+      pageToken = next;
+    }
+    return { generatorMetadata: allGm, nextPageToken: pageToken };
+  }
+
+  function enrichSummaryWithLocalFile(id, sum) {
+    if (!sum || timeSec(sum.lastModifiedTime) > 0 || timeSec(sum.createdTime) > 0) return sum;
+    const file = localConversationFiles.get(id);
+    if (!file?.mtimeSec) return sum;
+    return { ...sum, lastModifiedTime: file.mtimeSec };
+  }
 
   function planHomeRead(id, sum, h, manual = false) {
     const cloud = isCloudUsage(id, sum);
@@ -1003,50 +1406,86 @@
     const steps = freshLocalSteps(state, id, sum);
     const complete = completeLocalPayload(state, steps, id);
     if (complete) return { complete };
+    const hasLightRpc = canCallGeneratorMetadataLight(h);
+    const localFile = localConversationFiles.get(id);
+    // Giant local conversations (1000+ steps or >=8MB .db) and orphan files without Redux
+    // summaries stall full getCascadeTrajectory IPC; read compact generator metadata directly.
+    const preferLightOnly = Boolean(
+      manual &&
+      hasLightRpc &&
+      (sum?.orphanLocal ||
+        Number(sum?.stepCount || 0) > LARGE_LOCAL_CONVO_STEPS ||
+        Number(localFile?.size || 0) >= LARGE_LOCAL_CONVO_BYTES)
+    );
+    if (preferLightOnly) return { light: true, lightOnly: true, manual: true, steps: null };
     // Metadata alone has no step timestamps. Use it only with complete step dates
     // or when the summary dates place all usage within one hour.
     const meta = sum.trajectoryMetadata;
     const sameHour = !sum.forkParentConversationId && !meta?.forkParentConversationId && !meta?.parentConversationId &&
       !meta?.rootConversationId && sameUsageHour(sum.createdTime, sum.lastModifiedTime);
-    const light = typeof h.svc?.getCascadeTrajectoryGeneratorMetadata === 'function' && (steps || sameHour);
+    const light = hasLightRpc && (steps || sameHour);
     return light || manual || mayReadFullOnHome(sum) ? { light, manual, steps } : null;
   }
 
   async function readHomeUsage(id, sum, h, plan, shouldContinue) {
-    const { cloud, complete, light, manual, steps } = plan;
-    if (complete) return usageCore.analyzeTrajectoryForUsage(complete, sum, id);
-    if (light) {
+    const { cloud, complete, light, lightOnly, manual, steps } = plan;
+    const effectiveSum = enrichSummaryWithLocalFile(id, sum);
+    if (complete) return usageCore.analyzeTrajectoryForUsage(complete, effectiveSum, id);
+    let lightTriedApprox = false;
+    const tryLightMetadata = async (requireStepDates) => {
+      if (!requireStepDates) lightTriedApprox = true;
       try {
-        const res = await h.svc.getCascadeTrajectoryGeneratorMetadata({ cascadeId: id });
+        const body = await fetchGeneratorMetadataLight(id, h, manual ? 12000 : 4000, shouldContinue);
         if (!shouldContinue()) return null;
-        const body = res?.response || res;
         const gm = body?.generatorMetadata;
         if (Array.isArray(gm) && gm.length && !body.nextPageToken &&
-            (!steps || gm.every((row) => Array.isArray(row?.stepIndices) && row.stepIndices.length &&
+            (!requireStepDates || !steps || gm.every((row) => Array.isArray(row?.stepIndices) && row.stepIndices.length &&
               row.stepIndices.every((i) => steps[i]?.metadata?.createdAt)))) {
-          const rec = usageCore.analyzeTrajectoryForUsage({ trajectory: { cascadeId: id, steps: steps || [], generatorMetadata: gm } }, sum, id);
+          const rec = usageCore.analyzeTrajectoryForUsage(
+            { trajectory: { cascadeId: id, steps: requireStepDates ? (steps || []) : [], generatorMetadata: gm } },
+            effectiveSum,
+            id
+          );
           if (rec?.calls > 0) return rec;
         }
       } catch { /* Retry later or fall back to an eligible full read. */ }
+      return null;
+    };
+    if (light) {
+      const rec = await tryLightMetadata(!lightOnly);
+      if (rec) return rec;
+      if (lightOnly) return null;
     }
     if (!shouldContinue() || (!cloud && !manual && !mayReadFullOnHome(sum))) return null;
-    const res = await resolveTrajectoryPayload(id, sum, h, {
+    const res = await resolveTrajectoryPayload(id, effectiveSum, h, {
       allowTempStream: Boolean(cloud),
       timeoutMs: 2500,
+      fullTimeoutMs: manual && !cloud && canCallGeneratorMetadataLight(h) ? 8000 : 0,
       shouldContinue,
       fastProviderOnly: true,
     });
     if (!shouldContinue()) return null;
     const t = res?.response?.trajectory || res?.trajectory || res;
-    if (!(Array.isArray(t?.steps) && t.steps.length) && !(Array.isArray(t?.generatorMetadata) && t.generatorMetadata.length)) return null;
-    const rec = usageCore.analyzeTrajectoryForUsage(res, sum, id);
-    return isCloudUsage(id, sum) && !hasHistoricalUsage(rec) ? null : rec;
+    if ((Array.isArray(t?.steps) && t.steps.length) || (Array.isArray(t?.generatorMetadata) && t.generatorMetadata.length)) {
+      const rec = usageCore.analyzeTrajectoryForUsage(res, effectiveSum, id);
+      if (!isCloudUsage(id, sum) || hasHistoricalUsage(rec)) return rec;
+      return null;
+    }
+    // Fall back to lightweight generator metadata (approximate dates allowed) when full trajectory read failed or timed out.
+    if (manual && !cloud && !lightTriedApprox && canCallGeneratorMetadataLight(h)) {
+      return await tryLightMetadata(false);
+    }
+    return null;
   }
 
   async function refreshUsageRollup(force = false) {
     if (runtime.destroyed || usageLoading || historySync || runtime.cfg.homeLayout !== 'studio') return;
     const h = ensureHooks();
     if (!h) return;
+    if (!persistentCacheLoaded && hasUsageBridge()) {
+      await ensurePersistentUsageCacheLoaded();
+      if (runtime.destroyed || usageLoading || historySync || runtime.cfg.homeLayout !== 'studio') return;
+    }
     if (force) {
       homeVisitUsed = 0;
       homeVisitScanned = 0;
@@ -1058,14 +1497,14 @@
     const now = Date.now();
     if (!force && usageHasData && now - lastUsageFetchAt < 15000) return;
     const entries = Object.entries(homeSummaries(h.store.getState())).filter(([, s]) => !!s);
-    if (entries.length === 0) {
+    if (entries.length === 0 && localConversationFiles.size === 0) {
       usageHasData = true;
       renderHomePanel();
       return;
     }
 
     const staleEntries = [];
-    const presentIds = new Set();
+    const presentIds = new Set(localConversationFiles.keys());
     for (const [id, raw] of entries) {
       presentIds.add(id);
       const sum = unwrapHomeSummary(raw);
@@ -1102,6 +1541,9 @@
         continue;
       }
       if (hasHistoricalUsage(rec)) {
+        // Gate orphan deletion until a complete local directory scan succeeds so a racing or
+        // truncated/partial scan never falsely marks live orphan files deleted.
+        if (rec?.orphanLocal && hasUsageBridge() && (!localFilesLoaded || !localFilesComplete)) continue;
         // The conversation was deleted in the host, but its past token usage stays in the rollup.
         if (rec && !rec.deleted) {
           rec.deleted = true;
@@ -1174,7 +1616,9 @@
     const state = store.getState();
     const primary = state.trajectorySummaries?.summaries;
     const raw = primary && Object.hasOwn(primary, id) ? primary[id] : state.cascadeTrajectorySummaries?.[id];
-    return unwrapHomeSummary(raw);
+    if (raw) return unwrapHomeSummary(raw);
+    const localFile = localConversationFiles.get(id);
+    return localFile ? makeOrphanSummary(localFile) : null;
   }
 
   async function updateHomeUsage(id, sum, h, plan, canContinue = () => !runtime.destroyed, manual = false) {
@@ -1238,10 +1682,18 @@
     const canContinue = () => canSyncHistory(job);
     try {
       if (!canContinue()) return;
+      if (!persistentCacheLoaded && hasUsageBridge()) {
+        await ensurePersistentUsageCacheLoaded();
+        if (!canContinue()) return;
+      }
+      if (hasUsageBridge()) {
+        await refreshLocalConversationFiles(true);
+        if (!canContinue()) return;
+      }
       const { h } = job;
       const work = [];
       const now = Date.now();
-      for (const [id, raw] of Object.entries(homeSummaries(h.store.getState()))) {
+      for (const [id, raw] of Object.entries(allHomeSummaries(h.store.getState()))) {
         const sum = unwrapHomeSummary(raw);
         if (isManualSyncEligible(id, sum, now)) work.push([id, timeSec(sum.lastModifiedTime)]);
       }
@@ -1294,7 +1746,10 @@
       homeVisitScanned = 0;
       lastUsageFetchAt = 0;
       bookPick = Math.random();
-      if (runtime.cfg.homeLayout === 'studio') refreshUsageRollup(false);
+      if (runtime.cfg.homeLayout === 'studio') {
+        void refreshLocalConversationFiles(false);
+        refreshUsageRollup(false);
+      }
     }
 
     const h1 = inHero ? greeting?.querySelector('h1') : null;
@@ -1404,21 +1859,25 @@
     const revision = usageRevision;
     const cloudCount = cloudOnlyCascadeIds.size;
     const failedRev = manualFailedRevision;
+    const localRev = localFilesRevision;
     const now = Date.now();
     if (unsyncedCountCache && unsyncedCountCache.primary === primary && unsyncedCountCache.fallback === fallback &&
         unsyncedCountCache.revision === revision &&
         unsyncedCountCache.cloudCount === cloudCount &&
         unsyncedCountCache.failedRev === failedRev &&
+        unsyncedCountCache.localRev === localRev &&
         now < unsyncedCountCache.nextRetryAt) return unsyncedCountCache.count;
     let count = 0;
-    for (const [id, raw] of Object.entries(homeSummaries(state))) {
+    for (const [id, raw] of Object.entries(allHomeSummaries(state))) {
       if (isManualSyncEligible(id, unwrapHomeSummary(raw), now)) count++;
     }
     let nextRetryAt = Infinity;
     for (const entry of manualFailedUsage.values()) {
       if (entry.retryAt < nextRetryAt) nextRetryAt = entry.retryAt;
     }
-    unsyncedCountCache = { primary, fallback, revision, cloudCount, failedRev: manualFailedRevision, nextRetryAt, count };
+    unsyncedCountCache = {
+      primary, fallback, revision, cloudCount, failedRev: manualFailedRevision, localRev, nextRetryAt, count,
+    };
     return count;
   }
 
@@ -1943,6 +2402,7 @@
 
   return {
     syncWindowUnreadConfig, teardownWindowUnreadBadge, pollUnreadStore,
+    onUsageCacheResult, teardownUsageCacheBridge, ensurePersistentUsageCacheLoaded, refreshLocalConversationFiles,
     cloudOnlyCascadeIds, MAX_HOME_FULL_STEPS, sameCascadeId, ensureHooks, findCascadeAgentStateProvider,
     unwatchAllAgentStateProviders, watchAgentStateProvider, resolveTrajectoryPayload,
     findHomeRoot, findHomeGreeting, isHomeComposer, isHostViewHidden, pickPrimaryComposer,

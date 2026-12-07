@@ -242,3 +242,88 @@ test('MCP host fallback workspace roots authorize active workspace when LS CSRF 
   assert.equal((await performFileMenuAction({ source: 'chat', mode: 'reveal', uri: f.uri }, lsOpts)).ok, true);
   assert.equal(lsFallbackCalls, 0);
 });
+
+test('trusted CDP chat binding allows reveal/open/copy-file outside workspace while keeping open-with, tree, and Sidecar restricted', async t => {
+  const f = fixture(t);
+  const nativeCalls = [];
+  const clipCalls = [];
+  const baseOpts = {
+    ...settings,
+    conversationId: cid,
+    appDataDir: f.dir,
+    env: { HOME: f.dir, ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9999', ANTIGRAVITY_CSRF_TOKEN: 'tok' },
+    fetchFn: async () => ({ ok: true, json: async () => ({ trajectorySummaries: {
+      [cid]: { workspaces: [{ workspaceFolderAbsoluteUri: pathToFileURL(f.root).href }] },
+    } }) }),
+    nativeAction: async args => { nativeCalls.push(args); return { ok: true }; },
+    clipboard: async (uri) => { clipCalls.push(uri); return { ok: true }; },
+    executable: () => true,
+    launch: () => assert.fail('open-with outside workspace must not launch'),
+  };
+  const outsideUri = pathToFileURL(f.outside).href;
+  const outsideDirUri = pathToFileURL(f.sibling).href;
+  const missingUri = pathToFileURL(path.join(f.sibling, 'does-not-exist.md')).href;
+
+  // Default (Sidecar HTTP): outside paths remain blocked
+  assert.equal((await performFileMenuAction({ source: 'chat', mode: 'reveal', uri: outsideUri }, baseOpts)).reason, 'path-not-allowed');
+
+  // Trusted CDP binding (allowExternalChatActions: true): chat reveal/open/copy-file succeed outside workspace
+  const trustedOpts = { ...baseOpts, allowExternalChatActions: true };
+  assert.equal((await performFileMenuAction({ source: 'chat', mode: 'reveal', uri: outsideDirUri }, trustedOpts)).ok, true);
+  assert.equal((await performFileMenuAction({ source: 'chat', mode: 'open', uri: outsideUri }, trustedOpts)).ok, true);
+  if (process.platform === 'win32') {
+    assert.equal((await performFileMenuAction({ source: 'chat', mode: 'copy-file', uri: outsideUri }, trustedOpts)).ok, true);
+    assert.equal(clipCalls.length, 1);
+  }
+  assert.equal(nativeCalls.length, 2);
+  assert.equal(nativeCalls[0].mode, 'reveal');
+  assert.equal(nativeCalls[1].mode, 'open');
+
+  // Missing external path reports not-found rather than silently succeeding
+  assert.equal((await performFileMenuAction({ source: 'chat', mode: 'reveal', uri: missingUri }, trustedOpts)).reason, 'not-found');
+
+  // open-with, list-tools, and tree actions still enforce workspace roots even with allowExternalChatActions
+  assert.equal((await performFileMenuAction({ source: 'chat', mode: 'list-tools', uri: outsideUri }, trustedOpts)).reason, 'path-not-allowed');
+  assert.equal((await performFileMenuAction({ source: 'chat', mode: 'open-with', toolId: 'vscode', uri: outsideUri }, trustedOpts)).reason, 'path-not-allowed');
+  assert.equal((await performFileMenuAction({ source: 'tree', mode: 'reveal', uri: outsideUri }, trustedOpts)).reason, 'path-not-allowed');
+
+  // Payload cannot self-grant allowExternalChatActions, and omitted source does not qualify
+  assert.equal((await performFileMenuAction({ source: 'chat', mode: 'reveal', uri: outsideUri, allowExternalChatActions: true }, baseOpts)).reason, 'path-not-allowed');
+  assert.equal((await performFileMenuAction({ mode: 'reveal', uri: outsideUri }, trustedOpts)).reason, 'path-not-allowed');
+});
+
+test('plugin route binding allows /customizations/installed for plugin source and blocks chat source there', async () => {
+  const baseUrl = 'https://127.0.0.1:8345';
+  const pluginUrl = baseUrl + '/customizations/installed';
+  const events = new Map();
+  let frameUrl = pluginUrl;
+  const sent = [];
+  const session = {
+    on: (name, cb) => events.set(name, cb),
+    send: async (method, params) => {
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', loaderId: 'doc-1', url: frameUrl } } };
+      sent.push({ method, params });
+      return {};
+    },
+  };
+  const source = cdp.trackBindingSource(session, { type: 'page', url: baseUrl + '/', title: 'Antigravity', webSocketDebuggerUrl: 'fixture' });
+  events.get('Runtime.executionContextCreated')({ context: {
+    id: 7, uniqueId: 'world-7', auxData: { isDefault: true, frameId: 'main' },
+  } });
+
+  let pluginActionCalls = 0;
+  await cdp.handleFileMenuBinding({
+    msg: { source: 'plugin', mode: 'open-plugin', uri: 'file:///C:/fake', requestId: 'plug-1' },
+    session, executionContextId: 7, trustedSource: source, enabled: () => true,
+    action: async () => { pluginActionCalls++; return { ok: true }; },
+  });
+  assert.equal(pluginActionCalls, 1);
+  assert.equal(sent.length, 1);
+
+  await cdp.handleFileMenuBinding({
+    msg: { source: 'chat', mode: 'reveal', uri: 'file:///C:/fake', requestId: 'chat-1' },
+    session, executionContextId: 7, trustedSource: source, enabled: () => true,
+    action: () => assert.fail('chat file action must not run on /customizations/installed'),
+  });
+  assert.equal(sent.length, 1);
+});

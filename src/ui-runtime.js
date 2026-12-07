@@ -651,7 +651,12 @@
       }
     }
     if (cfg.homeLayout === 'studio' && findHomeRoot()) {
+      void runtime.refreshLocalConversationFiles?.(false);
       refreshUsageRollup(false);
+    } else {
+      setTimeout(() => {
+        if (!runtime.destroyed) void runtime.ensurePersistentUsageCacheLoaded?.();
+      }, 0);
     }
     scheduleSync();
   }
@@ -1629,13 +1634,21 @@
     applyRootAttrs();
     runSync();
     if (cfg.homeLayout === 'studio' && findHomeRoot()) {
+      void runtime.refreshLocalConversationFiles?.(false);
       refreshUsageRollup(false);
+    } else {
+      setTimeout(() => {
+        if (!runtime.destroyed) void runtime.ensurePersistentUsageCacheLoaded?.();
+      }, 0);
     }
   }
 
   const api = {
     onFileLinkActionResult(result) {
       handleFileMenuResult(result);
+    },
+    onUsageCacheResult(result) {
+      runtime.onUsageCacheResult?.(result);
     },
     onAiTranslateResult(res) {
       if (runtime.destroyed) return;
@@ -1801,6 +1814,7 @@
       clearTurnBadges,
       unmountRipple,
       unmountPanelSeat,
+      () => runtime.teardownUsageCacheBridge?.(),
       unmountCrab,
       () => cleanupUsageMonitorFooterSplit(true),
       cleanupLegacyAuroraArtifacts,
