@@ -673,9 +673,17 @@
   font: inherit;
   cursor: pointer;
 }
+.ag-cs-hud-quota-pill > * {
+  pointer-events: none;
+}
 .ag-cs-hud-quota-pill > span {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.ag-cs-hud-quota-pill .ag-cs-quota-reset {
+  font-style: normal;
+  opacity: 0.78;
+  font-weight: 400;
 }
 .ag-cs-hud-quota-pill:hover {
   background: var(--ag-cs-hover-wash);

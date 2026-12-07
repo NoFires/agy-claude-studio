@@ -4,10 +4,10 @@
 })(function createMascotAndBadges(runtime) {
   const {
     usageCore, mascotCore, crabAssets, isUsageStatsEnabled, setTimeout, clearTimeout, getLang,
-    uiText, fmtBucketReset, sameCascadeId, motionReduced, activeTrajCache,
+    uiText, fmtBucketReset, fmtBucketResetCompact, sameCascadeId, motionReduced, activeTrajCache,
     getKnownMaxContextForCard, createEmptyConvoData, resolveCardConvoData, closeContextPopover,
     formatCompactK, escapeHtml, getRingTelemetryForCard, fillCompactCommand, ringDasharray,
-    singleRingSvg, dualRingSvg, quotaTag, compactQuotaHtml, openContextPopover,
+    singleRingSvg, dualRingSvg, quotaTag, quotaBucketLabelHtml, compactQuotaHtml, openContextPopover,
     getDomConvoSignal, scheduleSync,
   } = runtime;
 
@@ -926,7 +926,21 @@
     return bar;
   }
 
-  function syncTopQuota(hud, card, buckets, windows, ui, key) {
+  function isQuotaPillIntact(btn, buckets, quotaLabelMode) {
+    const arcs = btn.querySelectorAll('circle[data-quota-level]');
+    const labels = btn.querySelectorAll('span[data-quota-level]');
+    if (arcs.length !== buckets.length || labels.length !== buckets.length) return false;
+    for (let i = 0; i < buckets.length; i++) {
+      const b = buckets[i];
+      const label = labels[i];
+      if (quotaLabelMode === 'reset' && b.resetCompact) {
+        if (!label.querySelector('.ag-cs-quota-reset') || label.firstChild?.nodeType !== 3) return false;
+      }
+    }
+    return true;
+  }
+
+  function syncTopQuota(hud, card, buckets, windows, ui, quotaLabelMode, key) {
     let btn = hud.quota;
     if (!buckets.length) {
       if (btn) {
@@ -958,21 +972,24 @@
       hud.row.setAttribute('data-hud-quota', '1');
     }
     const ringStyle = runtime.cfg?.quotaRingStyle === 'apple' ? 'apple' : 'claude';
-    const fullKey = `${key}|${ringStyle}`;
-    if (btn._agCsQuotaKey === fullKey) return;
-    btn._agCsQuotaKey = fullKey;
+    const fullKey = `${key}|${ringStyle}|${quotaLabelMode}`;
+    const intact = isQuotaPillIntact(btn, buckets, quotaLabelMode);
+    if (btn._agCsQuotaKey === fullKey && intact) return;
     const tip = buckets.map(b => ui.quotaTipRow(b)).join('\n');
     btn.setAttribute('data-quota-tip', tip);
     btn.setAttribute('aria-label', ui.tabQuotas + ': ' + tip);
     if (runtime.quotaTipOwner === btn && runtime.quotaTip.textContent !== tip) runtime.quotaTip.textContent = tip;
     const ringSig = `${buckets.length}|${ringStyle}`;
-    if (btn._agCsRingCount !== ringSig) {
+    const arcs = btn.querySelectorAll('circle[data-quota-level]');
+    const labels = btn.querySelectorAll('span[data-quota-level]');
+    if (btn._agCsRingCount !== ringSig || arcs.length !== buckets.length || labels.length !== buckets.length) {
       btn._agCsRingCount = ringSig;
       btn.innerHTML = (windows?.isDual ? dualRingSvg(windows) : singleRingSvg(buckets[0].remainingPct, buckets[0].color, buckets[0]))
-        + `<span>${compactQuotaHtml(buckets, ui)}</span>`;
+        + `<span>${compactQuotaHtml(buckets, ui, quotaLabelMode)}</span>`;
+      btn._agCsQuotaKey = fullKey;
       return;
     }
-    btn.querySelectorAll('circle[data-quota-level]').forEach((arc, i) => {
+    arcs.forEach((arc, i) => {
       const b = buckets[buckets.length - 1 - i]; // SVG paints weekly first; labels start with 5h.
       arc.setAttribute('stroke', b.color);
       arc.setAttribute('stroke-opacity', b.remainingPct > 0 ? '1' : '0');
@@ -980,10 +997,24 @@
       arc.setAttribute('data-quota-level', b.level);
       arc.setAttribute('data-ring-window', b.window);
     });
-    btn.querySelectorAll('span[data-quota-level]').forEach((label, i) => {
-      label.setAttribute('data-quota-level', buckets[i].level);
-      label.textContent = quotaTag(buckets[i], ui) + ' ' + Math.round(buckets[i].remainingPct) + '%';
+    labels.forEach((label, i) => {
+      const b = buckets[i];
+      runtime.setAttrIfChanged(label, 'data-quota-level', b.level);
+      const em = label.querySelector('.ag-cs-quota-reset');
+      const pct = Math.round(b.remainingPct) + '%';
+      if (quotaLabelMode === 'reset' && b.resetCompact) {
+        if (!em || label.firstChild?.nodeType !== 3) {
+          label.innerHTML = quotaBucketLabelHtml(b, ui, quotaLabelMode);
+        } else {
+          if (label.firstChild.data !== pct + ' ') label.firstChild.data = pct + ' ';
+          if (em.textContent !== b.resetCompact) em.textContent = b.resetCompact;
+        }
+      } else {
+        const text = quotaTag(b, ui) + ' ' + pct;
+        if (em || label.textContent !== text) label.textContent = text;
+      }
     });
+    btn._agCsQuotaKey = fullKey;
   }
 
   function syncSurroundHud(card, footer, data, precomputedTelemetry = null) {
@@ -1034,14 +1065,16 @@
         if (windows?.outer) buckets.push(windows.outer);
         if (!buckets.length) {
           const level = remaining <= 10 ? 'danger' : remaining <= 30 ? 'warn' : 'ok';
+          const source = { resetSeconds: activeQuota.effectiveResetSeconds };
           buckets.push({ window: 'unknown', remainingPct: remaining, level,
             color: level === 'danger' ? '#dc3c3d' : level === 'warn' ? '#fbb315' : '#257de0',
-            resetIn: fmtBucketReset(activeQuota.bWeek, lang) });
+            resetIn: fmtBucketReset(source, lang), resetCompact: fmtBucketResetCompact(source) });
         }
       }
-      const quotaKey = buckets.map(b => `${b.window}:${b.remainingPct}:${b.resetIn}`).join('|');
+      const quotaLabelMode = runtime.cfg?.hudTopBarQuotaLabel === 'reset' ? 'reset' : 'window';
+      const quotaKey = buckets.map(b => `${b.window}:${b.remainingPct}:${b.resetIn}:${b.resetCompact}`).join('|');
       const ringStyle = runtime.cfg.quotaRingStyle === 'apple' ? 'apple' : 'claude';
-      const topKey = `${topBarMode}|${ctxRemPctRound}|${ctxUsedPctRound}|${lowCtxAttr}|${ring.remainingTokens}|${totalW}|${ring.usedTokens}|${d.sysTokens || 0}|${d.toolsTokens || 0}|${chatMsgs}|${d.toolResultsTokens || 0}|${d.overheadTokens || 0}|${draftEst.tokens}|${Math.round(d.cacheHitPct || 0)}|${topSpeed}|${lang}|${runtime.cfg.hudTopBarQuota}|${remaining}|${quotaKey}|${ringStyle}`;
+      const topKey = `${topBarMode}|${ctxRemPctRound}|${ctxUsedPctRound}|${lowCtxAttr}|${ring.remainingTokens}|${totalW}|${ring.usedTokens}|${d.sysTokens || 0}|${d.toolsTokens || 0}|${chatMsgs}|${d.toolResultsTokens || 0}|${d.overheadTokens || 0}|${draftEst.tokens}|${Math.round(d.cacheHitPct || 0)}|${topSpeed}|${lang}|${runtime.cfg.hudTopBarQuota}|${remaining}|${quotaKey}|${ringStyle}|${quotaLabelMode}`;
       if (topBar.getAttribute('data-ag-cs-top-key') !== topKey) {
         topBar.setAttribute('data-ag-cs-top-key', topKey);
         const hud = topBar._agCsHud;
@@ -1061,7 +1094,9 @@
         });
         if (lowCtxAttr) runtime.setAttrIfChanged(hud.compact, 'data-ctx-low', lowCtxAttr);
         else runtime.removeAttrIfPresent(hud.compact, 'data-ctx-low');
-        syncTopQuota(hud, card, buckets, windows, ui, lang + '|' + quotaKey);
+        syncTopQuota(hud, card, buckets, windows, ui, quotaLabelMode, lang + '|' + quotaKey);
+      } else if (buckets.length > 0 && topBar._agCsHud?.quota && !isQuotaPillIntact(topBar._agCsHud.quota, buckets, quotaLabelMode)) {
+        syncTopQuota(topBar._agCsHud, card, buckets, windows, ui, quotaLabelMode, lang + '|' + quotaKey);
       }
     } else if (topBar) {
       topBar.remove();

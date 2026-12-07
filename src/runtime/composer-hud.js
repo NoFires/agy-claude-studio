@@ -583,6 +583,10 @@
     return eff === 'quota' || eff === 'quota-used';
   }
 
+  function fmtBucketResetCompact(bucket) {
+    return usageCore.fmtCompactResetTime(bucket?.resetSeconds);
+  }
+
   function getRingTelemetryForCard(card, data) {
     const draftEst = getDraftInfo(card);
     const activeQuota = getActiveQuotaForInfo(data, card);
@@ -601,7 +605,9 @@
       });
       // Normalized quota data is cached; countdown text must follow the current time.
       for (const bucket of [ring.dualQuota?.inner, ring.dualQuota?.outer]) {
-        if (bucket) bucket.resetIn = fmtBucketReset(bucket);
+        if (!bucket) continue;
+        bucket.resetIn = fmtBucketReset(bucket);
+        bucket.resetCompact = fmtBucketResetCompact(bucket);
       }
       return { ring, draftEst, activeQuota };
     }
@@ -2194,7 +2200,7 @@
     pruneMapCache, knownModelMaxCtx, expandedHudGroups, normalizeModelCtxKey,
     getKnownMaxContextForCard, createEmptyConvoData, resolveCardConvoData, closeContextPopover,
     formatCompactK, escapeHtml, getCurrentModelLabel, clearQuotaFeedback, setQuotaFeedback,
-    getQuotaManualCooldown, formatQuotaCooldownWait, syncPassiveQuotaCache,
+    getQuotaManualCooldown, formatQuotaCooldownWait, syncPassiveQuotaCache, fmtBucketResetCompact,
     nativeRingTrigger, nativeTriggerExpanded, cancelNativeQuotaRefresh, refreshQuotaManually, resolveEffectiveRingMode, isQuotaRingMode, getRingTelemetryForCard,
     teardownCompactGuideHints, syncCompactGuideHint, fillBtwCommand, findHostReduxStore,
     findVisibleConversationView, foregroundConversationId, resolveActiveConversationIdForHost, getSideQuestionsState,

@@ -5,7 +5,7 @@
   const {
     usageCore, setTimeout, clearTimeout, getLang, uiText, fmtBucketReset, cloudOnlyCascadeIds, MAX_HOME_FULL_STEPS,
     ensureHooks, findCascadeAgentStateProvider, watchAgentStateProvider,
-    resolveTrajectoryPayload, resolveCascadeId, usageRecords, saveUsageCache,
+    resolveTrajectoryPayload, resolveCascadeId, recordActiveUsage,
     MAX_ACTIVE_TRAJ_CACHE, MAX_SUBAGENT_TRAJ_CACHE, activeTrajCache, subagentTrajCache,
     pruneMapCache, knownModelMaxCtx, expandedHudGroups, normalizeModelCtxKey,
     getKnownMaxContextForCard, createEmptyConvoData, closeContextPopover, formatCompactK,
@@ -41,8 +41,16 @@
     return bucket.window === '5h' ? ui.quota5hTag : bucket.window === 'weekly' ? ui.quota7dTag : ui.quotaFallbackWindowLabel;
   }
 
-  function compactQuotaHtml(buckets, ui) {
-    return buckets.map((b) => `<span data-quota-level="${b.level}">${escapeHtml(quotaTag(b, ui))} ${Math.round(b.remainingPct)}%</span>`).join(' · ');
+  function quotaBucketLabelHtml(bucket, ui, labelMode) {
+    const pct = Math.round(bucket.remainingPct) + '%';
+    if (labelMode === 'reset' && bucket.resetCompact) {
+      return `${pct} <em class="ag-cs-quota-reset">${escapeHtml(bucket.resetCompact)}</em>`;
+    }
+    return `${escapeHtml(quotaTag(bucket, ui))} ${pct}`;
+  }
+
+  function compactQuotaHtml(buckets, ui, labelMode = 'window') {
+    return buckets.map(b => `<span data-quota-level="${b.level}">${quotaBucketLabelHtml(b, ui, labelMode)}</span>`).join(' · ');
   }
 
   function quotaAccent(remaining, window) {
@@ -974,10 +982,7 @@
         if (res && analyzed && analyzed.calls > 0 && typeof usageCore.analyzeTrajectoryForUsage === 'function') {
           try {
             const rec = usageCore.analyzeTrajectoryForUsage(res, sum, cascadeId);
-            if (rec) {
-              usageRecords.set(cascadeId, rec);
-              if (isCloud || cloudOnlyCascadeIds.has(cascadeId)) saveUsageCache();
-            }
+            recordActiveUsage(cascadeId, rec, sumEntry ? sum : undefined);
           } catch {}
         }
 
@@ -1040,7 +1045,7 @@
   }
 
   return {
-    ringDasharray, singleRingSvg, dualRingSvg, quotaTag, compactQuotaHtml,
+    ringDasharray, singleRingSvg, dualRingSvg, quotaTag, quotaBucketLabelHtml, compactQuotaHtml,
     renderContextPopoverContent, positionPopoverAboveAnchor, openContextPopover,
     getDomConvoSignal, fetchActiveConvo,
     get lastUserSubmitAt() { return lastUserSubmitAt; },

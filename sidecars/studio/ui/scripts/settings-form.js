@@ -537,6 +537,8 @@
                 ? cfg.stepTimelineStyle || 'card'
                 : key === 'hudTopBarMode'
                 ? cfg.hudTopBarMode || 'remaining'
+                : key === 'hudTopBarQuotaLabel'
+                ? (cfg.hudTopBarQuotaLabel === 'reset' ? 'reset' : 'window')
                 : key === 'ringMode'
                 ? (['quota', 'quota-used', 'context', 'context-used', 'off'].includes(cfg.ringMode) ? cfg.ringMode : 'quota')
                 : key === 'quotaRingStyle'
