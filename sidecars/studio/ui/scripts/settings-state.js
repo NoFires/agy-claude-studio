@@ -13,6 +13,17 @@
 
     const SUB_ROW_KEYS = new Set();
 
+    const CONTEXT_MENU_KEYS = [
+      'fileLinkContextMenu',
+      'imageContextMenu',
+      'pluginCardContextMenu',
+      'fileTreeContextMenu',
+    ];
+
+    function isAnyContextMenuOn(cfg) {
+      return CONTEXT_MENU_KEYS.some((k) => cfg?.[k] !== false);
+    }
+
     const COMPACT_PRESET_COPY = {
       'zh-CN': {
         clean: '丢弃冗长的工具调用输入输出、完整日志、已完成任务的试错过程，以及已处理完的图片/视频等大体积附件细节（仅留结论；若属当前未完任务，先提炼关键视觉与内容要点）；保留核心业务逻辑与架构框架、已敲定方案及用户偏好/否决项、关键约束，以及进行中任务的完整上下文与待办计划。压缩完成后仅简短确认并等待用户下一步指示，不要自动开工或将摘要重附的历史截图/附件当作新请求。',

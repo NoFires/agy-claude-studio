@@ -312,3 +312,185 @@ test('TanStack Virtual flat list tags project rows and active header, excludes s
   assert.equal(p1Row2.getAttribute('data-ag-cs-tree-row'), null);
   assert.equal(p1Hdr.getAttribute('data-ag-cs-project-active'), null);
 });
+
+test('supports real /view/$viewId route, viewPath preservation, subpath activeCanvas matching, missing-view fallback, and >180 Fiber depth', async () => {
+  const f = fixture();
+  const { canvasRoute } = f.r;
+  const routesByPath = { '/view/$viewId': {}, '/view/$viewId/$': {} };
+  assert.equal(canvasRoute(routesByPath, id), null, 'missing viewPath must not fabricate "/" for /view/$viewId');
+  assert.equal(canvasRoute(routesByPath, id, ''), null, 'empty viewPath must not route to /view/$viewId');
+  assert.deepEqual(JSON.parse(JSON.stringify(canvasRoute(routesByPath, id, '/'))), {
+    to: '/view/$viewId',
+    params: { viewId: 'sidecar/' + id + ':/' },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(canvasRoute(routesByPath, id, 'board'))), {
+    to: '/view/$viewId',
+    params: { viewId: 'sidecar/' + id + ':board' },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(canvasRoute(routesByPath, id, '/board'))), {
+    to: '/view/$viewId',
+    params: { viewId: 'sidecar/' + id + ':/board' },
+  });
+  assert.equal(canvasRoute(routesByPath, id, '/../secret'), null);
+  assert.equal(canvasRoute(routesByPath, id, '/bad?x=1'), null);
+  assert.equal(canvasRoute(routesByPath, id, 'bad path'), null);
+
+  const calls = [];
+  const state = { location: { pathname: '/home' }, matches: [] };
+  let tail = {
+    memoizedProps: {
+      value: {
+        router: {
+          routesByPath,
+          state,
+          navigate: async plan => {
+            calls.push(plan);
+            state.location.pathname = '/view/' + encodeURIComponent(plan.params.viewId);
+          },
+        },
+      },
+    },
+  };
+  for (let i = 0; i < 220; i++) tail = { return: tail };
+  f.newChat.__reactFiber$test = tail;
+
+  // Without a declared view in uiConfig.views, /view/$viewId is skipped and host side-panel adapter is used once.
+  f.sync();
+  f.click(f.button('Swarm'));
+  await turn();
+  assert.equal(calls.length, 0);
+  assert.deepEqual(f.opens, [id + '/']);
+
+  // Relative rawViewPath is preserved verbatim (no forced leading slash).
+  f.bundled[0].config.uiConfig = { views: [{ path: 'board', entrypoint: 1, title: 'Swarm' }] };
+  f.r.invalidateHostSidecarPluginsCache();
+  f.sync();
+  const btn = f.button('Swarm');
+  f.click(btn);
+  await turn();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), {
+    to: '/view/$viewId',
+    params: { viewId: 'sidecar/' + id + ':board' },
+  });
+  f.sync();
+  assert.equal(btn.getAttribute('aria-current'), 'page');
+
+  // /view/$viewId/$ subpath keeps aria-current and clicking does not reset back to root.
+  state.location.pathname = '/view/' + encodeURIComponent('sidecar/' + id + ':board') + '/detail';
+  f.sync();
+  assert.equal(btn.getAttribute('aria-current'), 'page');
+  f.click(btn);
+  await turn();
+  assert.equal(calls.length, 1, 'subpage click must not re-navigate to root');
+
+  state.location.pathname = '/view/sidecar/' + id + ':board/detail/';
+  f.sync();
+  assert.equal(btn.getAttribute('aria-current'), 'page');
+
+  // Prefix without "/" boundary must not match.
+  state.location.pathname = '/view/sidecar/' + id + ':board2';
+  f.sync();
+  assert.equal(btn.hasAttribute('aria-current'), false);
+
+  state.location.pathname = '/view/%E0%A4%A';
+  f.sync();
+  assert.equal(btn.hasAttribute('aria-current'), false);
+
+  // router.state.matches params.viewId match works even without pathname match.
+  f.bundled[0].config.uiConfig = { views: [{ path: '/', entrypoint: 1, title: 'Swarm' }] };
+  f.r.invalidateHostSidecarPluginsCache();
+  state.location.pathname = '/other';
+  state.matches = [{ params: { viewId: 'sidecar/' + id + ':/' } }];
+  f.sync();
+  assert.equal(btn.getAttribute('aria-current'), 'page');
+  state.matches = [];
+
+  state.location.pathname = '/view/' + encodeURIComponent('sidecar/' + id + ':/') + '/detail';
+  f.sync();
+  assert.equal(btn.getAttribute('aria-current'), 'page');
+  state.location.pathname = '/view/sidecar/' + id + ':/';
+  f.sync();
+  assert.equal(btn.getAttribute('aria-current'), 'page');
+  state.location.pathname = '/view/sidecar/' + id + '://';
+  f.sync();
+  assert.equal(btn.getAttribute('aria-current'), 'page');
+});
+
+test('TanStack Virtual flat list collapses empty project placeholders (up to 6 nested wrappers), toggles on click, and ignores stale DOM on shift', () => {
+  const f = fixture();
+  f.cfg.sidebarPolish = false;
+  const listWrap = f.el('div', f.left, f.tid('conversation-list-sidebar'));
+  const vList = f.el('div', listWrap);
+
+  const e1Wrap = f.el('div', vList, {
+    'data-index': '0',
+    'data-sidebar-section-drop-id': 'group-1',
+    style: 'position: absolute; transform: translateY(20px)',
+  });
+  const e1Hdr = f.el('button', e1Wrap, { ...f.tid('project-header'), 'aria-expanded': 'true' }, 'Empty One');
+
+  const e1Placeholder = f.el('div', vList, {
+    'data-index': '1',
+    'data-sidebar-section-drop-id': 'group-1',
+    style: 'position: absolute; transform: translateY(50px)',
+  });
+  // 6 nested wrapper layers inside the virtualized row
+  let leaf = e1Placeholder;
+  for (const tag of ['div', 'div', 'div', 'span', 'p', 'span']) leaf = f.el(tag, leaf);
+  leaf.textContent = '还没有对话';
+
+  const e2Wrap = f.el('div', vList, {
+    'data-index': '2',
+    'data-sidebar-section-drop-id': 'group-2',
+    style: 'position: absolute; transform: translateY(90px)',
+  });
+  const e2Hdr = f.el('button', e2Wrap, { ...f.tid('project-header'), 'aria-expanded': 'true' }, 'Empty Mismatch');
+  const mismatchedPlaceholder = f.el('div', vList, {
+    'data-index': '3',
+    'data-sidebar-section-drop-id': 'other-group',
+    style: 'position: absolute; transform: translateY(120px)',
+  }, 'No conversations yet');
+
+  const e3Wrap = f.el('div', vList, {
+    'data-index': '4',
+    style: 'position: absolute; transform: translateY(150px)',
+  });
+  const e3Hdr = f.el('button', e3Wrap, { ...f.tid('project-header'), 'aria-expanded': 'false' }, 'Collapsed Empty');
+  const e3Placeholder = f.el('div', vList, {
+    'data-index': '5',
+    style: 'position: absolute; transform: translateY(180px)',
+  }, 'No conversations yet');
+
+  f.sync();
+  assert.equal(e1Hdr.getAttribute('data-ag-cs-empty-project'), 'collapsed');
+  assert.equal(e1Placeholder.getAttribute('data-ag-cs-empty-placeholder'), 'hidden');
+  assert.equal(e2Hdr.hasAttribute('data-ag-cs-empty-project'), false);
+  assert.equal(mismatchedPlaceholder.hasAttribute('data-ag-cs-empty-placeholder'), false);
+  assert.equal(e3Hdr.hasAttribute('data-ag-cs-empty-project'), false);
+  assert.equal(e3Placeholder.hasAttribute('data-ag-cs-empty-placeholder'), false);
+
+  assert.equal(f.folderClick(e1Hdr), true);
+  assert.equal(e1Hdr.getAttribute('data-ag-cs-empty-project'), 'expanded');
+  assert.equal(e1Placeholder.getAttribute('data-ag-cs-empty-placeholder'), 'shown');
+  f.sync();
+  assert.equal(e1Hdr.getAttribute('data-ag-cs-empty-project'), 'expanded');
+  assert.equal(e1Placeholder.getAttribute('data-ag-cs-empty-placeholder'), 'shown');
+
+  assert.equal(f.folderClick(e1Hdr), true);
+  assert.equal(e1Hdr.getAttribute('data-ag-cs-empty-project'), 'collapsed');
+  assert.equal(e1Placeholder.getAttribute('data-ag-cs-empty-placeholder'), 'hidden');
+
+  // Virtual list shift/insert between sync and click must pass through untouched.
+  f.el('div', vList, {
+    ...f.tid('conversation-row-sidebar'),
+    style: 'position: absolute; transform: translateY(35px)',
+  }, 'New Chat');
+  assert.equal(f.folderClick(e1Hdr), false);
+  assert.equal(e1Hdr.getAttribute('data-ag-cs-empty-project'), 'collapsed');
+  assert.equal(e1Placeholder.getAttribute('data-ag-cs-empty-placeholder'), 'hidden');
+
+  f.sweep();
+  assert.equal(e1Hdr.hasAttribute('data-ag-cs-empty-project'), false);
+  assert.equal(e1Placeholder.hasAttribute('data-ag-cs-empty-placeholder'), false);
+});

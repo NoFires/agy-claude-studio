@@ -1,61 +1,92 @@
-    async function saveMany(updates, toastKey) {
-      try {
-        const res = await apiFetch('/api/config', {
-          body: JSON.stringify({ updates })
-        });
-        const data = await res.json();
-        if (data.config) currentConfig = data.config;
-        syncHostThemeAttr();
-        if (currentConfig?.palette === 'host') requestHostThemeFromParent();
-        renderStaticChrome();
-        renderForm(currentConfig, { force: true });
-        const t = getT();
-        const label = getSettingDisplayName(toastKey, t);
-        showToast(data.ok ? t.savedToast(label) : t.invalidToast(label), data.ok ? 'ok' : 'err');
-      } catch (err) {
-        showToast(getT().saveErrToast(err.message), 'err');
-      }
+    let configSaveQueue = Promise.resolve();
+    let configSaveEpoch = 0;
+    let inFlightConfigSaves = 0;
+    let pendingConfigUpdates = {};
+
+    function getEffectiveConfig() {
+      return { ...(currentConfig || {}), ...pendingConfigUpdates };
     }
 
-    async function saveOne(key, value) {
-      try {
-        const res = await apiFetch('/api/config', {
-          body: JSON.stringify({ key, value })
-        });
-        const data = await res.json();
-        if (data.config) currentConfig = data.config;
-        if (key === 'sidebarGlassOpacity') {
-          sidebarGlassDragging = false;
-          sidebarGlassDraftOpacity = null;
-        }
-        syncHostThemeAttr();
-        if (key === 'palette' && currentConfig?.palette === 'host') requestHostThemeFromParent();
-        renderStaticChrome();
+    function applySaveConfigResult(data, toastKey, myEpoch, afterApply) {
+      if (data?.config) currentConfig = data.config;
+      if (typeof afterApply === 'function') afterApply();
+      syncHostThemeAttr();
+      if (currentConfig?.palette === 'host') requestHostThemeFromParent();
+      renderStaticChrome();
+      if (myEpoch === configSaveEpoch) {
         renderForm(currentConfig, { force: true });
-        const t = getT();
-        const label = getSettingDisplayName(key, t);
-        showToast(data.ok ? t.savedToast(label) : t.invalidToast(label), data.ok ? 'ok' : 'err');
-      } catch (err) {
-        if (key === 'sidebarGlassOpacity') {
-          sidebarGlassDragging = false;
-          sidebarGlassDraftOpacity = null;
-          syncHostThemeAttr();
-          renderForm(currentConfig, { force: true });
-        }
-        showToast(getT().saveErrToast(err.message), 'err');
       }
+      const t = getT();
+      const label = getSettingDisplayName(toastKey, t);
+      showToast(data?.ok ? t.savedToast(label) : t.invalidToast(label), data?.ok ? 'ok' : 'err');
+    }
+
+    function enqueueConfigSave(updates, toastKey, bodyPayload, afterApply, onError) {
+      const myEpoch = ++configSaveEpoch;
+      inFlightConfigSaves += 1;
+      pendingConfigUpdates = { ...pendingConfigUpdates, ...updates };
+      const run = async () => {
+        try {
+          const res = await apiFetch('/api/config', {
+            body: JSON.stringify(bodyPayload),
+          });
+          const data = await res.json();
+          applySaveConfigResult(data, toastKey, myEpoch, afterApply);
+        } catch (err) {
+          if (typeof onError === 'function') onError();
+          if (myEpoch === configSaveEpoch) {
+            pendingConfigUpdates = {};
+            renderForm(currentConfig, { force: true });
+          }
+          showToast(getT().saveErrToast(err.message), 'err');
+        } finally {
+          inFlightConfigSaves = Math.max(0, inFlightConfigSaves - 1);
+          if (inFlightConfigSaves === 0) pendingConfigUpdates = {};
+        }
+      };
+      const queued = configSaveQueue.then(run, run);
+      configSaveQueue = queued.catch(() => {});
+      return queued;
+    }
+
+    function saveMany(updates, toastKey) {
+      return enqueueConfigSave(updates || {}, toastKey, { updates });
+    }
+
+    function saveOne(key, value) {
+      return enqueueConfigSave(
+        { [key]: value },
+        key,
+        { key, value },
+        () => {
+          if (key === 'sidebarGlassOpacity') {
+            sidebarGlassDragging = false;
+            sidebarGlassDraftOpacity = null;
+          }
+        },
+        () => {
+          if (key === 'sidebarGlassOpacity') {
+            sidebarGlassDragging = false;
+            sidebarGlassDraftOpacity = null;
+            syncHostThemeAttr();
+          }
+        },
+      );
     }
 
     async function refreshStatus() {
       syncHostThemeAttr();
+      const startEpoch = configSaveEpoch;
       try {
         const res = await apiFetch('/api/status');
         const st = await res.json();
         lastStatus = st;
-        currentConfig = st.config || currentConfig;
+        if (inFlightConfigSaves === 0 && startEpoch === configSaveEpoch && st.config) {
+          currentConfig = st.config;
+        }
         syncHostThemeAttr();
         renderStaticChrome();
-        renderForm(currentConfig);
+        renderForm(getEffectiveConfig());
         if (!notifyLoaded && !notifyDirty) {
           void loadNotifyConfig();
         }

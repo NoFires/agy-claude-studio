@@ -1342,3 +1342,339 @@ test('Studio reset route writes exact defaults without touching script, operatio
     assert.equal(fs.readFileSync(path.join(dir, name), 'utf8'), value, name);
   }
 });
+
+test('Studio settings context menu renders 1 master switch + collapsible 2x2 pill switches with localized names & toasts', async () => {
+  const html = readStudioHtml();
+  const controlsCss = fs.readFileSync(path.join(ROOT_DIR, 'sidecars/studio/ui/styles/settings-controls.css'), 'utf8');
+  assert.match(controlsCss, /\.ctx-menu-grid\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s);
+  assert.doesNotMatch(controlsCss, /(?:^|[\s{},>+~])(?:\*|[a-z][\w-]*|:root)?:has\(/im);
+  assert.doesNotMatch(controlsCss, /(?:^|[\s{},>+~])\*\s*(?:,[^{]*)?\{[^{}]*\bscrollbar-width\s*:/im);
+  assert.ok(html.includes('ctx-menu-grid') && html.includes('ctx-menu-pill'));
+
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const classes = new Set();
+    const listeners = new Map();
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      children: [],
+      attrs,
+      hasAttribute(k) { return attrs.has(k); },
+      style: { setProperty() {} },
+      classList: {
+        add(...cs) { cs.forEach((c) => classes.add(c)); },
+        remove(...cs) { cs.forEach((c) => classes.delete(c)); },
+        toggle(c, force) { if (force === undefined ? !classes.has(c) : force) classes.add(c); else classes.delete(c); },
+        contains(c) { return classes.has(c); },
+      },
+      get className() { return Array.from(classes).join(' '); },
+      set className(v) { classes.clear(); for (const c of String(v || '').split(/\s+/).filter(Boolean)) classes.add(c); },
+      get type() { return attrs.get('type') || ''; },
+      set type(v) { attrs.set('type', String(v)); },
+      get childElementCount() { return this.children.length; },
+      set innerHTML(v) {
+        if (v === '') {
+          for (const c of this.children) c.parentElement = null;
+          this.children = [];
+        }
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      focus(opts) {
+        docRef.activeElement = this;
+        focusCalls.push({ node: this, opts });
+      },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (matchesSelector(cur, sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      append(...nodes) { for (const n of nodes) this.appendChild(n); },
+      appendChild(n) { if (n && typeof n === 'object') { n.parentElement = this; this.children.push(n); } return n; },
+      addEventListener(type, fn) { listeners.set(type, fn); },
+      fire(type, ev = {}) { return listeners.get(type)?.({ preventDefault() {}, stopPropagation() {}, ...ev }); },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (matchesSelector(c, sel)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+    };
+    return el;
+  };
+
+  const focusCalls = [];
+  let customFetchHandler = null;
+  const docRef = {
+    documentElement: null,
+    activeElement: null,
+    createElement: makeEl,
+    getElementById: (id) => {
+      if (id === 'sections') return sectionsEl;
+      if (id === 'toast') return toastEl;
+      if (!dummyIds.has(id)) dummyIds.set(id, makeEl('div'));
+      return dummyIds.get(id);
+    },
+  };
+  const sectionsEl = makeEl('div');
+  const toastEl = makeEl('div');
+  const dummyIds = new Map();
+  const docEl = makeEl('html');
+  docRef.documentElement = docEl;
+  docEl.toggleAttribute = (k, f) => {
+    if (f) docEl.setAttribute(k, '');
+    else docEl.attrs.delete(k);
+  };
+  let toastTimerStub = null;
+  let storedCfg = { ...cdp.DEFAULT_CONFIG, language: 'zh-CN' };
+  const apiCalls = [];
+  const toasts = [];
+
+  const ctx = vm.createContext({
+    Set, Array, Object, Map, JSON, Math, Number, String, Boolean,
+    setTimeout: (fn) => { toastTimerStub = fn; return 1; },
+    clearTimeout: () => { toastTimerStub = null; },
+    document: docRef,
+    window: {
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      addEventListener() {},
+      sidecar: {
+        async fetch(url, opts) {
+          if (customFetchHandler) return customFetchHandler(url, opts);
+          const payload = JSON.parse(opts.body);
+          apiCalls.push({ url, payload });
+          if (url === '/api/config') {
+            const updates = payload.updates || { [payload.key]: payload.value };
+            storedCfg = { ...storedCfg, ...updates };
+            return { ok: true, json: async () => ({ ok: true, config: { ...storedCfg } }) };
+          }
+          if (url === '/api/status') {
+            return { ok: true, json: async () => ({ ok: true, config: { ...storedCfg } }) };
+          }
+          return { ok: true, json: async () => ({ ok: true }) };
+        },
+      },
+    },
+    aiTrState: { loaded: true, dirty: true },
+    loadNotifyConfig() {},
+    loadAiTranslateConfig() {},
+    syncHostThemeAttr() {},
+    requestHostThemeFromParent() {},
+    renderStaticChrome() {},
+    renderNotifySection() {},
+    renderSettingsRail() {},
+    loadActiveTab: () => 'settings',
+    loadCollapsedGroups: () => new Set(),
+    toggleGroupCollapse() {},
+    setSettingsAccordionOpen() {},
+    buildDepthControl: () => makeEl('div'),
+    buildUiStringCollector: () => makeEl('div'),
+    buildAiTranslateCard: () => makeEl('div'),
+    hasClearableAiTrKey: () => false,
+    buildAiTranslateClearKeyRow: () => makeEl('div'),
+  });
+
+  const actionsSrc = readSettingsScript('actions.js');
+  const postActionIdx = actionsSrc.indexOf('    async function postAction(');
+  assert.ok(postActionIdx > 0);
+  vm.runInContext(
+    [
+      ...['localization.js', 'settings-state.js', 'theme.js', 'settings-options.js', 'settings-form.js'].map(readSettingsScript),
+      actionsSrc.slice(0, postActionIdx),
+      'function getT() { return TEXTS[currentConfig?.language] || TEXTS["zh-CN"]; }',
+    ].join('\n'),
+    ctx,
+  );
+  // Capture showToast messages cleanly & mark notifyLoaded to isolate config tests
+  vm.runInContext(
+    `notifyLoaded = true; const __origShowToast = showToast; showToast = (msg, kind = 'ok') => { __toasts.push({ msg, kind }); __origShowToast(msg, kind); };`,
+    Object.assign(ctx, { __toasts: toasts }),
+  );
+  ctx.currentConfig = { ...storedCfg };
+  ctx.renderForm(ctx.currentConfig, { force: true });
+
+  const effSec = () => sectionsEl.querySelector('[data-group-id="efficiency"]');
+  const masterRow = () => effSec().querySelector('[data-row-key="contextMenus"]');
+  const subRow = () => effSec().querySelector('[data-row-key="contextMenuTypes"]');
+  const masterCb = () => masterRow().querySelector('input');
+  const pills = () => subRow()?.querySelectorAll('button.ctx-menu-pill') || [];
+  const flush = () => new Promise(setImmediate);
+
+  // 1. Default render: 1 master row ON + 1 attached 2x2 sub-row with 4 ON pills, no legacy standalone rows
+  assert.ok(masterRow(), 'renders contextMenus master row');
+  assert.equal(masterRow().querySelector('.row-name').textContent, '右键菜单增强');
+  assert.equal(masterCb().checked, true);
+  assert.ok(subRow().classList.contains('is-stacked') && subRow().classList.contains('is-attached-sub'));
+  assert.equal(effSec().querySelector('[data-row-key="imageContextMenu"]'), null);
+  assert.equal(effSec().querySelector('[data-row-key="pluginCardContextMenu"]'), null);
+  assert.equal(effSec().querySelector('[data-row-key="fileTreeContextMenu"]'), null);
+  assert.deepEqual(
+    pills().map((b) => [b.getAttribute('data-ctx-key'), b.getAttribute('role'), b.getAttribute('aria-checked'), b.querySelector('.ctx-menu-pill-lbl').textContent, b.title]),
+    [
+      ['fileLinkContextMenu', 'switch', 'true', '聊天文件', '聊天文件右键菜单'],
+      ['imageContextMenu', 'switch', 'true', '对话图片', '图片右键菜单'],
+      ['pluginCardContextMenu', 'switch', 'true', '插件卡片', '插件卡片右键菜单'],
+      ['fileTreeContextMenu', 'switch', 'true', '文件树', '文件树右键菜单'],
+    ],
+  );
+
+  // 2. Toggle master OFF while focused -> restores focus to master switch with preventScroll & collapses sub-row
+  masterCb().focus();
+  masterCb().checked = false;
+  masterCb().fire('change');
+  await flush();
+  assert.deepEqual(apiCalls.at(-1).payload, {
+    updates: { fileLinkContextMenu: false, imageContextMenu: false, pluginCardContextMenu: false, fileTreeContextMenu: false },
+  });
+  assert.match(toasts.at(-1).msg, /右键菜单增强/);
+  assert.equal(toasts.at(-1).msg.includes('contextMenus'), false);
+  assert.equal(masterCb().checked, false);
+  assert.equal(subRow(), null, 'sub-row collapses when master switch turns OFF');
+  assert.equal(docRef.activeElement, masterCb(), 'focus restored to master checkbox after re-render');
+  assert.equal(focusCalls.at(-1).opts?.preventScroll, true);
+
+  // 3. Toggle master ON -> updates all 4 keys true, expands sub-row with 4 ON pills
+  masterCb().checked = true;
+  masterCb().fire('change');
+  await flush();
+  assert.deepEqual(apiCalls.at(-1).payload, {
+    updates: { fileLinkContextMenu: true, imageContextMenu: true, pluginCardContextMenu: true, fileTreeContextMenu: true },
+  });
+  assert.equal(masterCb().checked, true);
+  assert.equal(pills().every((b) => b.getAttribute('aria-checked') === 'true'), true);
+
+  // 4. Toggle single pill OFF while focused -> restores focus to same pill; turning OFF last pill hands focus back to master
+  pills()[1].focus();
+  pills()[1].fire('click'); // imageContextMenu -> false
+  await flush();
+  assert.deepEqual(apiCalls.at(-1).payload, { key: 'imageContextMenu', value: false });
+  assert.match(toasts.at(-1).msg, /图片右键菜单/);
+  assert.equal(masterCb().checked, true);
+  assert.equal(pills()[1].getAttribute('aria-checked'), 'false');
+  assert.equal(pills()[1].classList.contains('is-on'), false);
+  assert.equal(docRef.activeElement, pills()[1], 'focus restored to the toggled pill');
+
+  pills()[0].fire('click'); // fileLinkContextMenu -> false
+  await flush();
+  pills()[2].fire('click'); // pluginCardContextMenu -> false
+  await flush();
+  assert.equal(masterCb().checked, true);
+  assert.ok(subRow(), 'sub-row stays expanded while fileTreeContextMenu is still ON');
+
+  pills()[3].focus();
+  pills()[3].fire('click'); // last pill fileTreeContextMenu -> false
+  await flush();
+  assert.deepEqual(apiCalls.at(-1).payload, { key: 'fileTreeContextMenu', value: false });
+  assert.match(toasts.at(-1).msg, /文件树右键菜单/);
+  assert.equal(masterCb().checked, false, 'master switch auto-turns OFF when last pill turns OFF');
+  assert.equal(subRow(), null, 'sub-row collapses automatically when last pill turns OFF');
+  assert.equal(docRef.activeElement, masterCb(), 'when last pill collapses sub-row, focus hands back to master checkbox');
+
+  // 5. English & Japanese locales render concise pill labels + full hover title
+  await ctx.saveOne('language', 'en');
+  assert.equal(masterRow().querySelector('.row-name').textContent, 'Context Menu Enhancements');
+  masterCb().checked = true;
+  masterCb().fire('change');
+  await flush();
+  assert.deepEqual(
+    pills().map((b) => [b.querySelector('.ctx-menu-pill-lbl').textContent, b.title]),
+    [
+      ['Chat Files', 'Chat File Link Context Menu'],
+      ['Chat Images', 'Image Context Menu'],
+      ['Plugin Cards', 'Plugin Card Context Menu'],
+      ['File Tree', 'File Tree Context Menu'],
+    ],
+  );
+  masterCb().checked = false;
+  masterCb().fire('change');
+  await flush();
+  assert.match(toasts.at(-1).msg, /Context Menu Enhancements/);
+  assert.equal(toasts.at(-1).msg.includes('contextMenus'), false);
+
+  await ctx.saveOne('language', 'ja');
+  masterCb().checked = true;
+  masterCb().fire('change');
+  await flush();
+  assert.deepEqual(
+    pills().map((b) => [b.querySelector('.ctx-menu-pill-lbl').textContent, b.title]),
+    [
+      ['ファイル', 'チャット内ファイル右クリックメニュー'],
+      ['画像', '画像の右クリックメニュー'],
+      ['プラグイン', 'プラグインカードの右クリックメニュー'],
+      ['ツリー', 'ファイルツリーの右クリックメニュー'],
+    ],
+  );
+
+  // 6. Rapid double-click on same pill queues serialized writes with opposite intents & blocks stale refreshStatus overwrite
+  const pendingResolvers = [];
+  const serializedPayloads = [];
+  customFetchHandler = (url, { body }) => {
+    const payload = JSON.parse(body);
+    return new Promise((resolve) => {
+      pendingResolvers.push({ url, payload, resolve });
+    });
+  };
+
+  // Start a slow refreshStatus holding stale all-true snapshot
+  const staleStatusPromise = ctx.refreshStatus();
+  assert.equal(pendingResolvers.length, 1);
+  assert.equal(pendingResolvers[0].url, '/api/status');
+  const staleStatusReq = pendingResolvers.shift();
+
+  // Rapidly click imageContextMenu twice BEFORE first save completes -> must queue false then true, never two false!
+  const imgPill = pills()[1];
+  imgPill.fire('click');
+  imgPill.fire('click');
+  await flush();
+  assert.equal(pendingResolvers.length, 1, 'config saves are serialized: second POST waits for first');
+  const firstSave = pendingResolvers.shift();
+  serializedPayloads.push(firstSave.payload);
+  storedCfg = { ...storedCfg, [firstSave.payload.key]: firstSave.payload.value };
+  firstSave.resolve({ ok: true, json: async () => ({ ok: true, config: { ...storedCfg } }) });
+  await flush();
+
+  assert.equal(pendingResolvers.length, 1, 'second POST dispatches after first resolves');
+  const secondSave = pendingResolvers.shift();
+  serializedPayloads.push(secondSave.payload);
+  storedCfg = { ...storedCfg, [secondSave.payload.key]: secondSave.payload.value };
+  secondSave.resolve({ ok: true, json: async () => ({ ok: true, config: { ...storedCfg } }) });
+  await flush();
+  assert.deepEqual(serializedPayloads, [
+    { key: 'imageContextMenu', value: false },
+    { key: 'imageContextMenu', value: true },
+  ]);
+
+  // Now toggle master OFF, and resolve the stale /api/status AFTER saveMany finishes -> stale status must NOT revert master ON!
+  masterCb().fire('change');
+  await flush();
+  const masterOffSave = pendingResolvers.shift();
+  const staleSnapshot = { ...cdp.DEFAULT_CONFIG, language: 'ja' };
+  storedCfg = { ...storedCfg, ...masterOffSave.payload.updates };
+  masterOffSave.resolve({ ok: true, json: async () => ({ ok: true, config: { ...storedCfg } }) });
+  await flush();
+  assert.equal(masterCb().checked, false);
+
+  staleStatusReq.resolve({ ok: true, json: async () => ({ ok: true, config: staleSnapshot }) });
+  await staleStatusPromise;
+  assert.equal(masterCb().checked, false, 'stale refreshStatus snapshot cannot overwrite newer save');
+  assert.equal(subRow(), null);
+});

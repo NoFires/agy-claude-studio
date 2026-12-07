@@ -192,3 +192,62 @@ test('eviction from the primary store does not convert stale fallback metadata i
   f.dispatch({ ...primary({}), cascadeTrajectorySummaries: { x: status(1) } });
   assert.equal(f.document.title, '(1) (7) Native');
 });
+
+test('accepts numeric Protobuf-ES clean ExecutorTerminationReason codes and rejects non-clean codes and non-string/number types', () => {
+  const allowed = [0, 4, 8, 9, 10];
+  const rejected = [1, 2, 3, 6, 7, 11, 12, -1, 999, NaN, true, {}];
+  const running = {};
+  const idle = {};
+  allowed.forEach((code, idx) => {
+    const key = 'ok_' + idx;
+    running[key] = status(2);
+    idle[key] = status(1, { latestExecutorTerminationReason: code });
+  });
+  rejected.forEach((code, idx) => {
+    const key = 'bad_' + idx;
+    running[key] = status(2);
+    idle[key] = status(1, { latestExecutorTerminationReason: code });
+  });
+  const f = fixture(primary(running));
+  f.dispatch(primary(idle));
+  assert.equal(f.document.title, `(${allowed.length}) (7) Native`);
+});
+
+test('accepts clean ExecutorTerminationReason string variants and rejects non-clean strings', () => {
+  const allowed = [
+    'UNSPECIFIED',
+    'EXECUTOR_TERMINATION_REASON_UNSPECIFIED',
+    'NO_TOOL_CALL',
+    'EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL',
+    'TERMINAL_STEP_TYPE',
+    'EXECUTOR_TERMINATION_REASON_TERMINAL_STEP_TYPE',
+    'TERMINAL_CUSTOM_HOOK',
+    'EXECUTOR_TERMINATION_REASON_TERMINAL_CUSTOM_HOOK',
+    'INJECTED_RESPONSE',
+    'EXECUTOR_TERMINATION_REASON_INJECTED_RESPONSE',
+  ];
+  const rejected = [
+    'ERROR',
+    'EXECUTOR_TERMINATION_REASON_ERROR',
+    'USER_CANCELED',
+    'EXECUTOR_TERMINATION_REASON_USER_CANCELED',
+    'MAX_INVOCATIONS',
+    'CHAINED',
+    'UNKNOWN',
+  ];
+  const running = {};
+  const idle = {};
+  allowed.forEach((code, idx) => {
+    const key = 'sok_' + idx;
+    running[key] = status(2);
+    idle[key] = status(1, { latestExecutorTerminationReason: code });
+  });
+  rejected.forEach((code, idx) => {
+    const key = 'sbad_' + idx;
+    running[key] = status(2);
+    idle[key] = status(1, { latestExecutorTerminationReason: code });
+  });
+  const f = fixture(primary(running));
+  f.dispatch(primary(idle));
+  assert.equal(f.document.title, `(${allowed.length}) (7) Native`);
+});

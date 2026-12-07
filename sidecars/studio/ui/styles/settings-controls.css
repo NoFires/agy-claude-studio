@@ -34,6 +34,77 @@
     .row.is-dimmed .claude-range {
       cursor: not-allowed;
     }
+    /* Context Menu 2x2 Compact Switch Grid */
+    .ctx-menu-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 5px;
+      width: 100%;
+    }
+    button.ctx-menu-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 5px;
+      width: 100%;
+      min-width: 0;
+      min-height: 26px;
+      padding: 3px 6px;
+      border-radius: 999px;
+      border: 1px solid var(--divider-col);
+      background: var(--control-bg);
+      color: var(--muted-fg);
+      font-size: 10.5px;
+      font-weight: 500;
+      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: left;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 90ms ease;
+    }
+    button.ctx-menu-pill:hover {
+      background: var(--control-hover);
+      border-color: var(--border-col);
+      color: var(--fg);
+    }
+    button.ctx-menu-pill.is-on {
+      background: var(--brand-accent-soft);
+      border-color: color-mix(in srgb, var(--brand-accent) 32%, transparent);
+      color: var(--fg);
+      font-weight: 550;
+    }
+    button.ctx-menu-pill.is-on:hover {
+      background: color-mix(in srgb, var(--brand-accent) 20%, transparent);
+      border-color: color-mix(in srgb, var(--brand-accent) 48%, transparent);
+    }
+    button.ctx-menu-pill:focus-visible {
+      outline: 2px solid var(--brand-accent);
+      outline-offset: -1px;
+    }
+    .ctx-menu-pill-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--switch-off);
+      transition: background 140ms ease, transform 140ms ease;
+    }
+    button.ctx-menu-pill.is-on .ctx-menu-pill-dot {
+      background: var(--brand-accent);
+    }
+    .ctx-menu-pill-lbl {
+      min-width: 0;
+      flex: 1 1 auto;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    :root[data-sidebar-glass-clarity="high"] button.ctx-menu-pill.is-on {
+      background: var(--glass-chip-bg);
+      border-color: color-mix(in srgb, var(--brand-accent) 55%, var(--border-col));
+    }
     .range-head {
       display: flex;
       align-items: baseline;
@@ -342,6 +413,10 @@
     }
     .switch input:checked + .switch-track::after {
       transform: translateX(15px);
+    }
+    .switch input:focus-visible + .switch-track {
+      outline: 2px solid var(--brand-accent);
+      outline-offset: 2px;
     }
 
     .toast {

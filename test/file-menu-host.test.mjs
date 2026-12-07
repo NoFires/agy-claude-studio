@@ -29,11 +29,13 @@ function fixture(t) {
 test('menu URI parsing is literal, rejects traversal / ambiguous schemes and accepts bounded locations', () => {
   for (const hash of ['#L27:8', '#27:C8', '#L27:8-L30'])
     assert.deepEqual(parseMenuUri('file:///a.md' + hash, 'linux'), { filename: '/a.md', line: 27, column: 8 });
+  for (const hash of ['#L4:C2-L6:C5', '#L4:C2-6:C5'])
+    assert.deepEqual(parseMenuUri('file:///a.md' + hash, 'linux'), { filename: '/a.md', line: 4, column: 2 });
   assert.equal(parseMenuUri('file:///a.md#L5-L9', 'linux').column, 1);
   for (const u of [
     'file://localhost/a', 'https://example.test/a', 'file:////server/share/a', 'file:///root/../file',
     'file:///root/%2e%2e/file', 'file:///root//file', 'file:///root%2ffile', 'file:///root%5cfile',
-    'file:///a?b', 'file:///a#L0', 'file:///a#L100000000', 'file:///a#L1:-1', 'file:///a%00b',
+    'file:///a?b', 'file:///a#L0', 'file:///a#L100000000', 'file:///a#L1:-1', 'file:///a#L10-L5', 'file:///a#L10-5', 'file:///a#L10:C1-L5:C9', 'file:///a%00b',
     'file:///a%22b', 'file:///a%xx', 'file:///a' + 'b'.repeat(4096),
   ]) assert.equal(parseMenuUri(u, 'linux'), null, u);
   for (const u of ['file:///C:/a/CON.txt', 'file:///C:/a.md:data','file:///C:/a%20/b','file:///C:/a./b'])
@@ -105,7 +107,11 @@ test('unknown tool, outside paths, links, disallowed modes and switched-off sour
     assert.equal((await performFileMenuAction({ ...data, mode }, opts)).reason, 'invalid-mode');
   assert.equal((await performFileMenuAction({ ...data, source: 'plugin', mode: 'open' }, opts)).reason, 'invalid-mode');
   assert.equal((await performFileMenuAction({ ...data, mode: 'reveal', uri: pathToFileURL(f.outside).href }, opts)).reason, 'path-not-allowed');
-  assert.equal((await performFileMenuAction(data, { ...opts, config: () => ({ fileLinkContextMenu: true }) })).reason, 'disabled');
+  assert.equal((await performFileMenuAction(data, { ...opts, config: () => ({ fileLinkContextMenu: true, fileTreeContextMenu: false }) })).reason, 'disabled');
+  assert.equal((await performFileMenuAction({ ...data, source: 'chat', mode: 'list-tools' }, { ...opts, config: () => ({ fileLinkContextMenu: false }) })).reason, 'disabled');
+  assert.equal((await performFileMenuAction({ mode: 'open-plugin', source: 'plugin', uri: f.uri }, { ...opts, config: () => ({ pluginCardContextMenu: false }) })).reason, 'disabled');
+  assert.equal((await performFileMenuAction({ ...data, source: 'chat', mode: 'list-tools' }, { ...opts, config: () => ({}) })).ok, true);
+  assert.equal((await performFileMenuAction({ ...data, mode: 'list-tools' }, { ...opts, config: () => ({}) })).ok, true);
   assert.equal((await performFileMenuAction(data, { ...opts, stillCurrent: () => false })).reason, 'disabled');
   if (process.platform !== 'win32') {
     symlinkSync(f.sibling, path.join(f.root, 'link'));
@@ -156,6 +162,7 @@ test('file-menu POST is token-checked by Sidecar; Node reply targets only its or
     action: async (_data, host) => {
       assert.equal(host.conversationId, cid);
       assert.equal(await host.stillCurrent(), true);
+      assert.equal(typeof host.fallbackWorkspaceUris, 'function');
       return { ok: true, tools: [] };
     },
   };
@@ -191,4 +198,47 @@ test('returning to the same SPA URL does not revive an outstanding file action',
   events.get('Page.navigatedWithinDocument')({ frameId: 'main', url });
   assert.equal(await origin.current(), false);
   assert.equal(await (await cdp.captureBindingDocument(session, source, 5)).current(), true);
+});
+
+test('MCP host fallback workspace roots authorize active workspace when LS CSRF env is absent and stay skipped when LS succeeds', async t => {
+  const f = fixture(t);
+  let fallbackCalls = 0;
+  const opened = [];
+  const baseOpts = {
+    ...settings,
+    conversationId: cid,
+    appDataDir: f.dir,
+    env: { HOME: f.dir, ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9999' }, // no ANTIGRAVITY_CSRF_TOKEN (MCP host shape)
+    nativeAction: async args => { opened.push(args); return { ok: true }; },
+    fallbackWorkspaceUris: async () => {
+      fallbackCalls++;
+      return [
+        pathToFileURL(f.root).href,
+        pathToFileURL(f.filename).href, // file, not a directory -> ignored
+        'file:///root/../escape',       // traversal -> ignored
+        pathToFileURL(f.sibling).href + '#L1', // fragment -> ignored
+        'https://example.test/not-local',
+      ];
+    },
+  };
+  assert.equal((await performFileMenuAction({ source: 'chat', mode: 'open', uri: f.uri }, baseOpts)).ok, true);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].mode, 'open');
+  assert.equal(fallbackCalls, 1);
+  // Outside sibling path remains strictly blocked even though a #L1 fragment URI was in fallback list
+  assert.equal((await performFileMenuAction({ source: 'chat', mode: 'open', uri: pathToFileURL(f.outside).href }, baseOpts)).reason, 'path-not-allowed');
+  assert.equal(fallbackCalls, 2);
+
+  // When LS RPC succeeds, fallbackWorkspaceUris is never invoked
+  let lsFallbackCalls = 0;
+  const lsOpts = {
+    ...baseOpts,
+    env: { HOME: f.dir, ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9999', ANTIGRAVITY_CSRF_TOKEN: 'tok' },
+    fetchFn: async () => ({ ok: true, json: async () => ({ trajectorySummaries: {
+      [cid]: { workspaces: [{ workspaceFolderAbsoluteUri: pathToFileURL(f.root).href }] },
+    } }) }),
+    fallbackWorkspaceUris: async () => { lsFallbackCalls++; return []; },
+  };
+  assert.equal((await performFileMenuAction({ source: 'chat', mode: 'reveal', uri: f.uri }, lsOpts)).ok, true);
+  assert.equal(lsFallbackCalls, 0);
 });

@@ -64,12 +64,12 @@
     return cfg.language === 'en' && cfg.palette === 'host' && cfg.homeLayout === 'off' &&
       cfg.stepTimelineStyle === 'off' && cfg.mascot === 'off' && cfg.logoInk === 'host' &&
       cfg.pinRightPane === 'off' && cfg.effortSliderStyle === 'off' &&
-      !['imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu'].some(key => cfg[key] === true) &&
       cfg.compactChatLayout !== true && cfg.branchEditResend !== true && cfg.windowUnreadBadge !== true &&
       cfg.sidebarPolish !== true && cfg.sidebarEmptyCollapse !== true && cfg.sidebarExtensionsSection !== true &&
       ['glassEffect', 'composerRestyle', 'workedForSummary', 'usageStatsEnabled', 'smoothCaret',
         'sidebarRestyle', 'sidebarCompact', 'compactEnhance', 'periodicSelector', 'orchestratorSwitch',
-        'fileLinkContextMenu', 'conversationFork', 'toolbarPluginPin', 'geminiLoader', 'quotaAutoRetry',
+        'fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu',
+        'conversationFork', 'toolbarPluginPin', 'geminiLoader', 'quotaAutoRetry',
         'thoughtTranslate'].every(key => cfg[key] === false);
   }
 

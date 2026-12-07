@@ -285,7 +285,14 @@
           apiBase: ['API 地址', '反代可修改，默认官方接口'],
           authHeader: ['Authorization', '可选请求头，如 Bearer xxx'],
         },
+        contextMenuPills: {
+          fileLinkContextMenu: '聊天文件',
+          imageContextMenu: '对话图片',
+          pluginCardContextMenu: '插件卡片',
+          fileTreeContextMenu: '文件树',
+        },
         items: {
+          contextMenus: ['右键菜单增强', '在聊天文件、对话图片、插件卡片与文件树上启用增强右键菜单'],
           language: ['界面语言', '切换全局界面语言，自动保留代码与对话原文', [['zh-CN', '简体中文'], ['zh-TW', '繁體中文'], ['yue', '粵語'], ['en', 'English'], ['ja', '日本語']]],
           translationDepth: ['翻译深度', '决定开发术语以英文还是译文显示。', [['keep-terms', '保留技术术语'], ['full', '完整翻译']]],
           pluginPageTranslate: ['插件市场一键翻译', '在插件市场列表与详情页顶部嵌入谷歌翻译，点击即可翻译并支持切回原文'],
@@ -508,7 +515,14 @@
           apiBase: ['API 位址', '反向代理可修改，預設官方介面'],
           authHeader: ['Authorization', '選填請求標頭，如 Bearer xxx'],
         },
+        contextMenuPills: {
+          fileLinkContextMenu: '對話檔案',
+          imageContextMenu: '對話圖片',
+          pluginCardContextMenu: '外掛卡片',
+          fileTreeContextMenu: '檔案樹',
+        },
         items: {
+          contextMenus: ['右鍵選單增強', '在對話檔案、對話圖片、外掛卡片與檔案樹上啟用增強右鍵選單'],
           language: ['介面語言', '切換全域介面語言，自動保留程式碼與對話原文', [['zh-CN', '简体中文'], ['zh-TW', '繁體中文'], ['yue', '粵語'], ['en', 'English'], ['ja', '日本語']]],
           translationDepth: ['翻譯深度', '選擇開發術語要保留英文或使用譯文。', [['keep-terms', '保留技術術語'], ['full', '完整翻譯']]],
           pluginPageTranslate: ['外掛市場一鍵翻譯', '在外掛市場列表與詳情頁頂部嵌入 Google 翻譯，點擊即可翻譯並切回原文'],
@@ -731,7 +745,14 @@
           apiBase: ['API 網址', '反代可改，預設官方地址'],
           authHeader: ['Authorization', '選填請求頭，例如 Bearer xxx'],
         },
+        contextMenuPills: {
+          fileLinkContextMenu: '對話檔案',
+          imageContextMenu: '對話圖片',
+          pluginCardContextMenu: '插件卡',
+          fileTreeContextMenu: '檔案樹',
+        },
         items: {
+          contextMenus: ['右鍵選單增強', '喺對話檔案、對話圖片、插件卡同檔案樹上啟用增強右鍵選單'],
           language: ['介面語言', '切換全介面語言，自動保留代碼同對話原文', [['zh-CN', '简体中文'], ['zh-TW', '繁體中文'], ['yue', '粵語'], ['en', 'English'], ['ja', '日本語']]],
           translationDepth: ['翻譯深度', '揀開發術語保留英文定係用譯文。', [['keep-terms', '保留技術用語'], ['full', '完整翻譯']]],
           pluginPageTranslate: ['外掛市場一鍵翻譯', '喺外掛市場列表同詳情頁頂部嵌入 Google 翻譯，撳一下就譯得仲可以切返原文'],
@@ -954,7 +975,14 @@
           apiBase: ['API Base URL', 'Custom proxy or official endpoint'],
           authHeader: ['Authorization', 'Optional header (e.g. Bearer xxx)'],
         },
+        contextMenuPills: {
+          fileLinkContextMenu: 'Chat Files',
+          imageContextMenu: 'Chat Images',
+          pluginCardContextMenu: 'Plugin Cards',
+          fileTreeContextMenu: 'File Tree',
+        },
         items: {
+          contextMenus: ['Context Menu Enhancements', 'Enable enhanced right-click menus on chat files, images, plugin cards, and the file tree'],
           language: ['Interface Language', 'Global UI localization while keeping code and chat intact', [['zh-CN', '简体中文'], ['zh-TW', '繁體中文'], ['yue', '粵語'], ['en', 'English'], ['ja', '日本語']]],
           translationDepth: ['Translation depth', 'Choose how developer terms appear in translated labels.', [['keep-terms', 'Keep technical terms'], ['full', 'Full translation']]],
           pluginPageTranslate: ['Marketplace Google Translate', 'Embed an on-demand Google Translate pill on Plugin Marketplace list & detail pages'],
@@ -1177,7 +1205,14 @@
           apiBase: ['API ベース URL', 'プロキシ可・既定は公式'],
           authHeader: ['Authorization', '任意ヘッダー (例: Bearer xxx)'],
         },
+        contextMenuPills: {
+          fileLinkContextMenu: 'ファイル',
+          imageContextMenu: '画像',
+          pluginCardContextMenu: 'プラグイン',
+          fileTreeContextMenu: 'ツリー',
+        },
         items: {
+          contextMenus: ['右クリックメニュー拡張', 'チャット内ファイル、会話画像、プラグインカード、ファイルツリーで拡張右クリックメニューを有効化'],
           language: ['表示言語', 'コードと本文を保護しつつ UI 全体を 5 言語化', [['zh-CN', '简体中文'], ['zh-TW', '繁體中文'], ['yue', '粵語'], ['en', 'English'], ['ja', '日本語']]],
           translationDepth: ['翻訳の範囲', '開発用語を英語のまま表示するか、訳語を使うかを選びます。', [['keep-terms', '技術用語を残す'], ['full', 'すべて翻訳']]],
           pluginPageTranslate: ['マーケットプレイス翻訳', 'プラグイン市場の一覧・詳細ページ上部に Google 翻訳ボタンを配置（クリック時のみ翻訳）'],

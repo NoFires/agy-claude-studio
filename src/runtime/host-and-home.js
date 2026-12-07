@@ -76,6 +76,17 @@
     if (globalThis[unreadCleanupKey] === teardownWindowUnreadBadge) delete globalThis[unreadCleanupKey];
   }
 
+  const CLEAN_TERMINATION_REASONS = new Set([0, 4, 8, 9, 10]);
+  const CLEAN_TERMINATION_REASON_RE =
+    /^(?:EXECUTOR_TERMINATION_REASON_)?(?:UNSPECIFIED|NO_TOOL_CALL|TERMINAL_STEP_TYPE|TERMINAL_CUSTOM_HOOK|INJECTED_RESPONSE)$/i;
+
+  function isCleanTerminationReason(reason) {
+    if (reason == null || reason === '') return true;
+    if (typeof reason === 'number') return CLEAN_TERMINATION_REASONS.has(reason);
+    if (typeof reason === 'string') return CLEAN_TERMINATION_REASON_RE.test(reason);
+    return false;
+  }
+
   function observeUnreadSummaries() {
     if (!unread || !cachedStore || runtime.destroyed) return;
     try {
@@ -96,8 +107,7 @@
           (status === 1 || /^(?:(?:CASCADE_(?:RUN_)?STATUS|RUN_STATE)_)?(?:IDLE|COMPLETED)$/i.test(status))) {
           // Unknown termination codes are not proof of success. Some summaries expose
           // just the run enum; others also distinguish cancellation/error from clean idle.
-          const reason = sum.latestExecutorTerminationReason;
-          if (reason != null && reason !== '' && !/^(?:EXECUTOR_TERMINATION_REASON_)?NO_TOOL_CALL$/i.test(reason)) return;
+          if (!isCleanTerminationReason(sum.latestExecutorTerminationReason)) return;
           if (sum.notFullyIdle || sum.fullyIdle === false) running.set(id, source);
           else completed++;
         }

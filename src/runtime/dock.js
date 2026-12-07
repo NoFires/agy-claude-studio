@@ -1645,7 +1645,9 @@
     const cfgObj = scCfg && typeof scCfg === 'object' ? scCfg : {};
     const views = Array.isArray(cfgObj.uiConfig?.views) ? cfgObj.uiConfig.views : [];
     const view = views.find((v) => v && v.entrypoint === 1) || views[0] || null;
-    const rawPath = typeof view?.path === 'string' && view.path.trim() ? view.path.trim() : '/';
+    const rawViewPath = view && typeof view.path === 'string' ? view.path.trim() : '';
+    const hasDeclaredView = Boolean(rawViewPath);
+    const rawPath = hasDeclaredView ? rawViewPath : '/';
     const viewPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
     const title = String(
       view?.title || cfgObj.uiConfig?.displayName || cfgObj.displayName || fallbackTitle || id
@@ -1655,6 +1657,8 @@
       pluginName: String(extra?.pluginName || id.split('/')[0] || ''),
       title,
       viewPath,
+      rawViewPath,
+      hasDeclaredView,
       targetPath: `${id}${viewPath}`,
     };
     if (extra && typeof extra.isBundled === 'boolean') {
@@ -1676,6 +1680,8 @@
             pluginName: id.split('/')[0] || '',
             title,
             viewPath: '/',
+            rawViewPath: '/',
+            hasDeclaredView: true,
             targetPath: `${id}/`,
             isBundled: true,
           };
