@@ -433,6 +433,36 @@ test('reset labels and localized hover text tick in place without a new host rea
   }
 });
 
+test('top quota reset label self-heals when leading percentage text node is removed', async () => {
+  const env = createPassiveQuotaSandbox({ initialStoreState: {} });
+  const cfg = { ...cdp.DEFAULT_CONFIG, mascot: 'off', language: 'zh-CN', hudTopBarQuotaLabel: 'reset' };
+  const now = () => env.sandbox.Date.now() / 1000;
+  const pill = () => env.card.querySelector('.ag-cs-hud-quota-pill');
+  const update = (...buckets) => env.setStoreState({ modelQuotaApi: { queries: { all: {
+    status: 'fulfilled', endpointName: 'getModelQuota', fulfilledTimeStamp: env.sandbox.Date.now(),
+    data: { groups: [{ displayName: 'Gemini', buckets }] },
+  } } } });
+  try {
+    update(
+      bucket('5h', 12, { resetTime: { seconds: now() + 132 * 60 } }),
+      bucket('weekly', 52, { resetTime: { seconds: now() + (6 * 24 + 11) * 3600 + 60 } }),
+    );
+    assert.equal(vm.runInNewContext(cdp.buildInjectExpression(cfg), env.sandbox).status, 'ok');
+    await waitFor(() => pill()?.textContent === '12% 2h12m · 52% 6d11h', 'initial reset labels');
+    const firstLabel = pill().querySelectorAll('span[data-quota-level]')[0];
+    const em = firstLabel.querySelector('em.ag-cs-quota-reset');
+    firstLabel.firstChild.data = '';
+    assert.equal(firstLabel.firstChild, em, 'leading text node removed');
+    env.advanceTimeMs(60000);
+    env.fireAllIntervals();
+    await waitFor(() => pill()?.textContent === '12% 2h11m · 52% 6d11h', 'self-heal percentage text on next tick');
+    assert.equal(pill().querySelectorAll('span[data-quota-level]')[0].querySelector('em.ag-cs-quota-reset')?.textContent, '2h11m');
+  } finally {
+    env.sandbox.__agClaudeStudio?.destroy();
+    env.cleanup();
+  }
+});
+
 test('fallback labels and hover text use only the bucket responsible for the effective percentage', async () => {
   const env = createPassiveQuotaSandbox({ initialStoreState: {} });
   const cfg = { ...cdp.DEFAULT_CONFIG, language: 'zh-CN', mascot: 'off', hudTopBarQuotaLabel: 'reset' };

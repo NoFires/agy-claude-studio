@@ -263,7 +263,7 @@
     return null;
   }
 
-  function findCascadeAgentStateProvider(cascadeId, scopeEl) {
+  function findCascadeAgentStateProvider(cascadeId, scopeEl, opts = null) {
     const id = String(cascadeId || '').trim();
     const peekFromTrajCtx = (ctx) => {
       if (!ctx || !id) return null;
@@ -293,6 +293,7 @@
 
     const fromCached = peekFromTrajCtx(cachedTrajCtx);
     if (fromCached) return fromCached;
+    if (opts?.fastOnly) return null;
 
     const probes = [];
     if (scopeEl) probes.push(scopeEl);
@@ -553,29 +554,36 @@
   const fullReadsByService = new WeakMap();
   const fullWaiters = [];
   let activeFullReads = 0;
-  function readFullTrajectory(svc, cascadeId) {
+  function readFullTrajectory(svc, cascadeId, shouldContinue) {
     let fullReads = fullReadsByService.get(svc);
     if (!fullReads) fullReadsByService.set(svc, (fullReads = new Map()));
     if (fullReads.has(cascadeId)) return fullReads.get(cascadeId);
+    const hasCancel = typeof shouldContinue === 'function';
+    const alive = () => !runtime.destroyed && (!hasCancel || shouldContinue());
+    if (!alive()) return Promise.resolve(null);
     const pending = (async () => {
       if (activeFullReads >= 2) await new Promise((resolve) => fullWaiters.push(resolve));
       else activeFullReads++;
       try {
-        return runtime.destroyed ? null : await svc.getCascadeTrajectory({ cascadeId });
+        return alive() ? await svc.getCascadeTrajectory({ cascadeId }) : null;
       } finally {
         const next = fullWaiters.shift();
         if (next) next();
         else activeFullReads--;
       }
-    })().finally(() => fullReads.delete(cascadeId));
-    fullReads.set(cascadeId, pending);
+    })().finally(() => {
+      if (fullReads.get(cascadeId) === pending) fullReads.delete(cascadeId);
+    });
+    if (!hasCancel) fullReads.set(cascadeId, pending);
     return pending;
   }
 
   async function resolveTrajectoryPayload(cascadeId, sum, h, opts = {}) {
     if (!cascadeId) return null;
+    const isCancelled = () => typeof opts.shouldContinue === 'function' && !opts.shouldContinue();
+    if (isCancelled()) return null;
     const isCloud = Boolean(sum?.cloud === true || cloudOnlyCascadeIds.has(cascadeId));
-    const liveProv = findCascadeAgentStateProvider(cascadeId, opts.scopeEl);
+    const liveProv = findCascadeAgentStateProvider(cascadeId, opts.scopeEl, opts.fastProviderOnly ? { fastOnly: true } : null);
     const liveState = readProviderState(liveProv);
     if (liveProv && isCloud) {
       watchAgentStateProvider(cascadeId, liveProv);
@@ -586,6 +594,7 @@
         return normalizeAgentStatePayload(liveState, cascadeId);
       }
       if (!liveProv || opts.allowTempStream) {
+        if (isCancelled()) return null;
         const snap = await fetchAgentStateSnapshot(cascadeId, h, opts.timeoutMs || 3500);
         if (hasUsableAgentState(snap)) return normalizeAgentStatePayload(snap, cascadeId);
         if (snap) return normalizeAgentStatePayload(snap, cascadeId);
@@ -601,7 +610,7 @@
 
     if (typeof h?.svc?.getCascadeTrajectory === 'function') {
       try {
-        const res = await readFullTrajectory(h.svc, cascadeId);
+        const res = await readFullTrajectory(h.svc, cascadeId, opts.shouldContinue);
         const traj = res?.response?.trajectory || res?.trajectory || res;
         if (
           res &&
@@ -623,7 +632,7 @@
     // data instead of publishing a truncated replacement. Unknown-cloud discovery above
     // retains its original provider/snapshot fallback.
     if (!cloudOnlyCascadeIds.has(cascadeId) && (typeof h?.svc?.getCascadeTrajectory === 'function' || sum?.cloud === false)) {
-      if (!liveProv && opts.allowTempStream !== false) {
+      if (!liveProv && opts.allowTempStream !== false && !isCancelled()) {
         const snap = await fetchAgentStateSnapshot(cascadeId, h, opts.timeoutMs || 3500);
         return completeLocalPayload(snap, freshLocalSteps(snap, cascadeId, sum), cascadeId, true);
       }
@@ -633,7 +642,7 @@
       if (liveProv) watchAgentStateProvider(cascadeId, liveProv);
       return normalizeAgentStatePayload(liveState, cascadeId);
     }
-    if (opts.allowTempStream !== false) {
+    if (opts.allowTempStream !== false && !isCancelled()) {
       const snap = await fetchAgentStateSnapshot(cascadeId, h, opts.timeoutMs || 3500);
       if (snap) return normalizeAgentStatePayload(snap, cascadeId);
     }
@@ -915,10 +924,14 @@
       last > 0 && Date.now() - last * 1000 <= HOME_FULL_MAX_AGE_MS;
   }
 
+  const HOME_VISIT_SCAN_CAP = 48;
+  const HISTORY_SYNC_SAVE_BATCH = 5;
+  const HISTORY_SYNC_SAVE_MS = 1500;
+
   function planHomeRead(id, sum, h, manual = false) {
     const cloud = isCloudUsage(id, sum);
     if (cloud) return { cloud };
-    const state = readProviderState(findCascadeAgentStateProvider(id));
+    const state = readProviderState(findCascadeAgentStateProvider(id, null, { fastOnly: true }));
     const steps = freshLocalSteps(state, id, sum);
     const complete = completeLocalPayload(state, steps, id);
     if (complete) return { complete };
@@ -949,7 +962,12 @@
       } catch { /* Retry later or fall back to an eligible full read. */ }
     }
     if (!shouldContinue() || (!cloud && !manual && !mayReadFullOnHome(sum))) return null;
-    const res = await resolveTrajectoryPayload(id, sum, h, { allowTempStream: Boolean(cloud), timeoutMs: 2500 });
+    const res = await resolveTrajectoryPayload(id, sum, h, {
+      allowTempStream: Boolean(cloud),
+      timeoutMs: 2500,
+      shouldContinue,
+      fastProviderOnly: true,
+    });
     if (!shouldContinue()) return null;
     const t = res?.response?.trajectory || res?.trajectory || res;
     if (!(Array.isArray(t?.steps) && t.steps.length) && !(Array.isArray(t?.generatorMetadata) && t.generatorMetadata.length)) return null;
@@ -1036,11 +1054,13 @@
       // Newest first, finite work on each visit. Do not drain an entire account in
       // batches; only a new visit or an explicit forced refresh opens a fresh budget.
       staleEntries.sort((a, b) => b[2] - a[2]);
-      for (let i = 0; i < staleEntries.length && homeVisitUsed < HOME_VISIT_BUDGET && !historySync &&
-          !runtime.destroyed && !document.hidden && (!home || home.isConnected) && visit === homeVisitEpoch;) {
+      let scanned = 0;
+      for (let i = 0; i < staleEntries.length && homeVisitUsed < HOME_VISIT_BUDGET && scanned < HOME_VISIT_SCAN_CAP &&
+          !historySync && !runtime.destroyed && !document.hidden && (!home || home.isConnected) && visit === homeVisitEpoch;) {
         const batch = [];
         const limit = Math.min(HOME_BATCH_SIZE, HOME_VISIT_BUDGET - homeVisitUsed);
-        while (i < staleEntries.length && batch.length < limit) {
+        while (i < staleEntries.length && batch.length < limit && scanned < HOME_VISIT_SCAN_CAP) {
+          scanned++;
           const [id, version] = staleEntries[i++];
           const current = currentHomeSummary(h.store, id);
           if (!isUnsyncedUsage(id, current) || homeUsageVersion(id, current) !== version) continue;
@@ -1048,6 +1068,7 @@
           if (plan) batch.push([id, current, plan]);
           else deferredUsage.set(id, { version, retryAt: Infinity });
         }
+        if (batch.length === 0) break;
         homeVisitUsed += batch.length;
         await Promise.all(batch.map(([id, sum, plan]) => updateHomeUsage(id, sum, h, plan)));
       }
@@ -1089,7 +1110,7 @@
   function canSyncHistory(job) {
     return !job.stopped && !runtime.destroyed && !document.hidden && wasHero &&
       runtime.cfg.homeLayout === 'studio' && job.panel === panelEl && job.panel.isConnected &&
-      Boolean(document.querySelector('.agy-home')?.querySelector('[data-testid="home-greeting"]'));
+      Boolean(findHomeGreeting(findHomeRoot()));
   }
 
   function onHistoryVisibilityChange() {
@@ -1132,14 +1153,27 @@
       }
       work.sort((a, b) => b[1] - a[1]);
       job.total = work.length;
+      let dirtySinceSave = 0;
+      let lastSaveAt = Date.now();
+      let savedOnce = false;
       for (const [id] of work) {
         renderHomePanel();
         await new Promise((resolve) => setTimeout(resolve, 0));
         if (!canContinue()) break;
         const sum = currentHomeSummary(h.store, id);
         if (isUnsyncedUsage(id, sum)) {
+          const revBefore = usageRevision;
           await updateHomeUsage(id, sum, h, planHomeRead(id, sum, h, true), canContinue);
-          saveUsageCache();
+          if (usageRevision !== revBefore) {
+            dirtySinceSave++;
+            const nowMs = Date.now();
+            if (!savedOnce || dirtySinceSave >= HISTORY_SYNC_SAVE_BATCH || nowMs - lastSaveAt >= HISTORY_SYNC_SAVE_MS) {
+              saveUsageCache();
+              savedOnce = true;
+              dirtySinceSave = 0;
+              lastSaveAt = nowMs;
+            }
+          }
         }
         job.done++;
         if (!canContinue()) break;
@@ -1209,6 +1243,7 @@
   let panelEl = null;
   let heatTipEl = null;
   let unsyncedCountCache = null;
+  let rollupAggCache = null;
   let modelColours = usageCore.createHomeModelColours();
 
   function ensurePanelSeat() {
@@ -1282,13 +1317,26 @@
     return count;
   }
 
+  function getAggregatedRollup(lang) {
+    if (rollupAggCache &&
+        rollupAggCache.revision === usageRevision &&
+        rollupAggCache.range === activeRange &&
+        rollupAggCache.bookPick === bookPick &&
+        rollupAggCache.lang === lang) {
+      return rollupAggCache.data;
+    }
+    const data = usageCore.aggregateUsageRollup(Array.from(usageRecords.values()), activeRange, bookPick, lang);
+    rollupAggCache = { revision: usageRevision, range: activeRange, bookPick, lang, data };
+    return data;
+  }
+
   function renderHomePanel(force = false) {
     const panel = ensurePanelSeat();
     if (!panel) return;
     const lang = getLang();
     const ui = uiText(lang);
     const skeleton = !usageHasData && usageLoading;
-    const data = usageCore.aggregateUsageRollup(Array.from(usageRecords.values()), activeRange, bookPick, lang);
+    const data = getAggregatedRollup(lang);
     const unsynced = historySync ? 0 : countUnsyncedUsage();
     const progress = historySync?.total ? `${historySync.done}/${historySync.total}` : '';
     const renderKey = [

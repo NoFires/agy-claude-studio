@@ -960,19 +960,21 @@
     const ringStyle = runtime.cfg?.quotaRingStyle === 'apple' ? 'apple' : 'claude';
     const fullKey = `${key}|${ringStyle}|${quotaLabelMode}`;
     if (btn._agCsQuotaKey === fullKey) return;
-    btn._agCsQuotaKey = fullKey;
     const tip = buckets.map(b => ui.quotaTipRow(b)).join('\n');
     btn.setAttribute('data-quota-tip', tip);
     btn.setAttribute('aria-label', ui.tabQuotas + ': ' + tip);
     if (runtime.quotaTipOwner === btn && runtime.quotaTip.textContent !== tip) runtime.quotaTip.textContent = tip;
     const ringSig = `${buckets.length}|${ringStyle}`;
-    if (btn._agCsRingCount !== ringSig) {
+    const arcs = btn.querySelectorAll('circle[data-quota-level]');
+    const labels = btn.querySelectorAll('span[data-quota-level]');
+    if (btn._agCsRingCount !== ringSig || arcs.length !== buckets.length || labels.length !== buckets.length) {
       btn._agCsRingCount = ringSig;
       btn.innerHTML = (windows?.isDual ? dualRingSvg(windows) : singleRingSvg(buckets[0].remainingPct, buckets[0].color, buckets[0]))
         + `<span>${compactQuotaHtml(buckets, ui, quotaLabelMode)}</span>`;
+      btn._agCsQuotaKey = fullKey;
       return;
     }
-    btn.querySelectorAll('circle[data-quota-level]').forEach((arc, i) => {
+    arcs.forEach((arc, i) => {
       const b = buckets[buckets.length - 1 - i]; // SVG paints weekly first; labels start with 5h.
       arc.setAttribute('stroke', b.color);
       arc.setAttribute('stroke-opacity', b.remainingPct > 0 ? '1' : '0');
@@ -980,14 +982,15 @@
       arc.setAttribute('data-quota-level', b.level);
       arc.setAttribute('data-ring-window', b.window);
     });
-    btn.querySelectorAll('span[data-quota-level]').forEach((label, i) => {
+    labels.forEach((label, i) => {
       const b = buckets[i];
       runtime.setAttrIfChanged(label, 'data-quota-level', b.level);
       const em = label.querySelector('.ag-cs-quota-reset');
       const pct = Math.round(b.remainingPct) + '%';
       if (quotaLabelMode === 'reset' && b.resetCompact) {
-        if (!em) label.innerHTML = quotaBucketLabelHtml(b, ui, quotaLabelMode);
-        else {
+        if (!em || label.firstChild?.nodeType !== 3) {
+          label.innerHTML = quotaBucketLabelHtml(b, ui, quotaLabelMode);
+        } else {
           if (label.firstChild.data !== pct + ' ') label.firstChild.data = pct + ' ';
           if (em.textContent !== b.resetCompact) em.textContent = b.resetCompact;
         }
@@ -996,6 +999,7 @@
         if (em || label.textContent !== text) label.textContent = text;
       }
     });
+    btn._agCsQuotaKey = fullKey;
   }
 
   function syncSurroundHud(card, footer, data, precomputedTelemetry = null) {

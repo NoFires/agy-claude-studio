@@ -1217,7 +1217,8 @@ function rendererHarness({ svc, summaries = {}, states = {}, usage = {}, home = 
   const anchor = { __reactFiber$test: { memoizedProps: { store },
     dependencies: { firstContext: { memoizedValue: svc, next: { memoizedValue: ctx } } } } };
   const document = dom || { hidden: false, querySelector: (sel) => sel === '.agy-home' ? home : null };
-  document.querySelectorAll = (sel) => sel.includes(',') ? [anchor] : [];
+  const origQsa = typeof document.querySelectorAll === 'function' ? document.querySelectorAll.bind(document) : null;
+  document.querySelectorAll = (sel) => sel.includes(',') ? [anchor] : (origQsa ? origQsa(sel) : []);
   const sandbox = { document, structuredClone, localStorage: storage || { getItem() {}, setItem() {} },
     Date: class extends Date { static now() { return now; } } };
   const runtime = {
@@ -1637,7 +1638,7 @@ test('Home history sync is opt-in, newest first and sequential, with live totals
   assert.deepEqual(light, ['light']);
   assert.equal(button().textContent, 'Pause sync (2/4)');
   const cache = () => JSON.parse(storage.getItem(rollupKey));
-  assert.deepEqual(Object.keys(cache()), ['large', 'light']);
+  assert.deepEqual(Object.keys(cache()), ['large']);
   assert.equal(runtime.panelEl.querySelector('[data-stat="calls"] .ag-cs-home-stat-value').textContent, '2');
   assert.ok(runtime.panelEl.querySelectorAll('.ag-cs-home-heat-cell').some((cell) => Number(cell.getAttribute('data-level')) > 0));
   pending.shift()();
@@ -1717,6 +1718,128 @@ test('Home history sync waits for the passive batch and pauses before a metadata
   await waitForHistory(() => button()?.textContent === 'Sync history (1)');
   assert.deepEqual(light, ['large']);
   assert.deepEqual(reads, ['first', 'second']);
+});
+
+test('Home history sync works on modern .agy-sheet Home without .agy-home wrapper', async () => {
+  const summaries = {}, reads = [];
+  const svc = {
+    async getCascadeTrajectory({ cascadeId }) {
+      reads.push(cascadeId);
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
+  };
+  const { sandbox, body } = createPassiveQuotaSandbox({});
+  const { document, localStorage: storage } = sandbox;
+  const visibility = new EventTarget();
+  document.addEventListener = visibility.addEventListener.bind(visibility);
+  document.removeEventListener = visibility.removeEventListener.bind(visibility);
+  const sheet = body.appendChild(document.createElement('div'));
+  sheet.className = 'agy-sheet';
+  sheet.appendChild(document.createElement('div')).setAttribute('data-testid', 'home-greeting');
+  const usage = {
+    ...usageCore,
+    aggregateUsageRollup: (...args) => usageCore.aggregateUsageRollup(...args, new Date(Date.UTC(2026, 11, 6, 12, 30))),
+  };
+  const { runtime, sec } = rendererHarness({ svc, summaries, storage, usage, dom: document });
+  summaries.modern = { stepCount: 500, lastModifiedTime: { seconds: sec } };
+  runtime.syncGreeting(true);
+  const button = () => runtime.panelEl?.querySelector('.ag-cs-home-history-sync');
+  await waitForHistory(() => button()?.textContent === 'Sync history (1)');
+  button().dispatch('click');
+  await waitForHistory(() => !button());
+  assert.deepEqual(reads, ['modern']);
+  assert.deepEqual(Object.keys(JSON.parse(storage.getItem(rollupKey))), ['modern']);
+});
+
+test('Passive Home scan bounds candidate probes and avoids DOM Fiber walks on ineligible history', async () => {
+  const summaries = {}, light = [];
+  let domWalkQueries = 0;
+  const { sandbox, body } = createPassiveQuotaSandbox({});
+  const { document } = sandbox;
+  const origQs = document.querySelector.bind(document);
+  document.querySelector = (sel) => {
+    if (sel === '[data-testid="conversation-view"]' || sel === '[data-testid="agent-input-box"]') domWalkQueries++;
+    return origQs(sel);
+  };
+  const home = body.appendChild(document.createElement('div'));
+  home.className = 'agy-home';
+  home.appendChild(document.createElement('div')).setAttribute('data-testid', 'home-greeting');
+  const svc = {
+    async getCascadeTrajectoryGeneratorMetadata({ cascadeId }) {
+      light.push(cascadeId);
+      return { generatorMetadata: [perfGM()] };
+    },
+  };
+  const { runtime, sec } = rendererHarness({ svc, summaries, dom: document });
+  for (let i = 0; i < 80; i++) {
+    summaries[`huge${i}`] = { stepCount: 600, lastModifiedTime: { seconds: sec - i } };
+  }
+  const old = { seconds: sec - 90 * 86400 };
+  summaries.beyondCap = { stepCount: 2, createdTime: old, lastModifiedTime: old };
+  await runtime.refreshUsageRollup(true);
+  assert.equal(domWalkQueries, 0, 'passive candidate planning must not walk DOM/Fiber per skipped summary');
+  assert.deepEqual(light, [], 'entries beyond the per-visit passive scan cap wait for later visits or manual sync');
+});
+
+test('Queued manual full trajectory read cancels before RPC dispatch if paused while waiting for a slot', async () => {
+  const summaries = {}, reads = [];
+  const blockers = [];
+  const svc = {
+    async getCascadeTrajectory({ cascadeId }) {
+      reads.push(cascadeId);
+      if (cascadeId === 'busy1' || cascadeId === 'busy2') {
+        await new Promise((resolve) => blockers.push(resolve));
+      }
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
+  };
+  const { runtime, sec, button } = historySyncHarness(svc, summaries);
+  summaries.busy1 = { stepCount: 500, lastModifiedTime: { seconds: sec - 10 } };
+  summaries.busy2 = { stepCount: 500, lastModifiedTime: { seconds: sec - 11 } };
+  summaries.queued = { stepCount: 500, lastModifiedTime: { seconds: sec } };
+  runtime.syncGreeting(true);
+  await waitForHistory(() => button()?.textContent === 'Sync history (3)');
+
+  // Occupy both full-read concurrency slots via active conversation reads.
+  const p1 = runtime.fetchActiveConvo('busy1');
+  const p2 = runtime.fetchActiveConvo('busy2');
+  await waitForHistory(() => blockers.length === 2);
+
+  // Queue manual sync read behind the two occupied slots, then pause before slots free.
+  button().dispatch('click');
+  await waitForHistory(() => button()?.textContent === 'Pause sync (0/3)');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  button().dispatch('click');
+  assert.match(button().textContent, /Pausing/);
+
+  // Release both slots; the paused queued manual item must NOT dispatch getCascadeTrajectory.
+  for (const resolve of blockers) resolve();
+  await Promise.all([p1, p2]);
+  await waitForHistory(() => button()?.textContent === 'Sync history (1)');
+  assert.deepEqual(reads, ['busy1', 'busy2']);
+});
+
+test('Manual history sync batches localStorage writes instead of serializing full cache on every item', async () => {
+  const summaries = {};
+  const svc = {
+    async getCascadeTrajectory() {
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
+  };
+  const { runtime, sec, button, storage } = historySyncHarness(svc, summaries);
+  const origSetItem = storage.setItem.bind(storage);
+  let writes = 0;
+  storage.setItem = (k, v) => { writes++; origSetItem(k, v); };
+  for (let i = 0; i < 12; i++) {
+    summaries[`hist${i}`] = { stepCount: 500, lastModifiedTime: { seconds: sec - i } };
+  }
+  runtime.syncGreeting(true);
+  await waitForHistory(() => button()?.textContent === 'Sync history (12)');
+  writes = 0;
+  button().dispatch('click');
+  await waitForHistory(() => !button());
+  assert.ok(writes >= 2 && writes <= 5, `Expected batched writes (2..5) for 12 items, got ${writes}`);
+  assert.equal(Object.keys(JSON.parse(storage.getItem(rollupKey))).length, 12);
 });
 
 test('HUD bounds child reads, preserves order/turn payloads, and reuses unchanged massive analysis', async () => {
