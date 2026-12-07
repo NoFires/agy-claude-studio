@@ -277,9 +277,11 @@
           if (states instanceof Map) {
             const direct = states.get(id);
             if (direct?.provider && typeof direct.provider.getState === 'function') return direct.provider;
-            for (const [k, entry] of states.entries()) {
-              if (sameCascadeId(k, id) && entry?.provider && typeof entry.provider.getState === 'function') {
-                return entry.provider;
+            if (!opts?.fastOnly) {
+              for (const [k, entry] of states.entries()) {
+                if (sameCascadeId(k, id) && entry?.provider && typeof entry.provider.getState === 'function') {
+                  return entry.provider;
+                }
               }
             }
           } else if (states && typeof states === 'object') {
@@ -805,6 +807,7 @@
   // ── Usage Rollup Store (Incremental localStorage cache + live refresh) ──
   const usageRecords = new Map(); // cascadeId -> record
   const dirtyUsageIds = new Set();
+  const deletedFlagMutations = new Map(); // id -> boolean (deleted flag patch only, preserves newer disk counts)
   const removedUsageIds = new Set();
   const deferredUsage = new Map(); // id -> { version, retryAt }; never a synthetic zero record
   const manualFailedUsage = new Map(); // id -> { version, retryAt }; suppresses ghost/unreadable manual failures during cooldown
@@ -854,12 +857,27 @@
           importedFromDisk = true;
         }
       }
-      for (const [id, rec] of usageRecords.entries()) {
+      for (const [id, isDeleted] of deletedFlagMutations.entries()) {
+        if (removedUsageIds.has(id) || dirtyUsageIds.has(id)) continue;
+        if (Object.hasOwn(merged, id)) {
+          const next = { ...merged[id] };
+          if (isDeleted) next.deleted = true;
+          else delete next.deleted;
+          merged[id] = next;
+          usageRecords.set(id, next);
+        } else {
+          const cur = usageRecords.get(id);
+          if (cur && typeof cur === 'object') merged[id] = cur;
+        }
+      }
+      for (const id of dirtyUsageIds) {
         if (removedUsageIds.has(id)) continue;
-        if (dirtyUsageIds.has(id) || !Object.hasOwn(merged, id)) merged[id] = rec;
+        const rec = usageRecords.get(id);
+        if (rec) merged[id] = rec;
       }
       localStorage.setItem(STORAGE_USAGE_CACHE_KEY, JSON.stringify(merged));
       dirtyUsageIds.clear();
+      deletedFlagMutations.clear();
       removedUsageIds.clear();
       usageCacheDirty = false;
       if (importedFromDisk) {
@@ -907,6 +925,7 @@
         JSON.stringify(rec) !== JSON.stringify(previous)) {
       usageRecords.set(id, rec);
       dirtyUsageIds.add(id);
+      deletedFlagMutations.delete(id);
       removedUsageIds.delete(id);
       usageCacheDirty = true;
       usageHasData = true;
@@ -958,6 +977,7 @@
       const id = deleted[i][0];
       usageRecords.delete(id);
       dirtyUsageIds.delete(id);
+      deletedFlagMutations.delete(id);
       removedUsageIds.add(id);
     }
   }
@@ -1078,7 +1098,7 @@
       if (presentIds.has(id)) {
         if (rec && rec.deleted) {
           delete rec.deleted;
-          dirtyUsageIds.add(id);
+          if (!dirtyUsageIds.has(id)) deletedFlagMutations.set(id, false);
           removedUsageIds.delete(id);
           deletedStateMutated = true;
         }
@@ -1088,13 +1108,14 @@
         // The conversation was deleted in the host, but its past token usage stays in the rollup.
         if (rec && !rec.deleted) {
           rec.deleted = true;
-          dirtyUsageIds.add(id);
+          if (!dirtyUsageIds.has(id)) deletedFlagMutations.set(id, true);
           removedUsageIds.delete(id);
           deletedStateMutated = true;
         }
       } else {
         usageRecords.delete(id);
         dirtyUsageIds.delete(id);
+        deletedFlagMutations.delete(id);
         removedUsageIds.add(id);
         deletedStateMutated = true;
       }
@@ -1404,9 +1425,11 @@
     return count;
   }
 
-  function getAggregatedRollup(lang) {
-    const nowDate = new Date(Date.now());
-    const dayKey = `${nowDate.getFullYear()}-${nowDate.getMonth()}-${nowDate.getDate()}`;
+  function localDayKey(nowDate = new Date(Date.now())) {
+    return `${nowDate.getFullYear()}-${nowDate.getMonth()}-${nowDate.getDate()}`;
+  }
+
+  function getAggregatedRollup(lang, nowDate = new Date(Date.now()), dayKey = localDayKey(nowDate)) {
     if (rollupAggCache &&
         rollupAggCache.revision === usageRevision &&
         rollupAggCache.range === activeRange &&
@@ -1415,7 +1438,7 @@
         rollupAggCache.dayKey === dayKey) {
       return rollupAggCache.data;
     }
-    const data = usageCore.aggregateUsageRollup(Array.from(usageRecords.values()), activeRange, bookPick, lang);
+    const data = usageCore.aggregateUsageRollup(Array.from(usageRecords.values()), activeRange, bookPick, lang, nowDate);
     rollupAggCache = { revision: usageRevision, range: activeRange, bookPick, lang, dayKey, data };
     return data;
   }
@@ -1426,11 +1449,14 @@
     const lang = getLang();
     const ui = uiText(lang);
     const skeleton = !usageHasData && usageLoading;
-    const data = getAggregatedRollup(lang);
+    const nowDate = new Date(Date.now());
+    const dayKey = localDayKey(nowDate);
+    const data = getAggregatedRollup(lang, nowDate, dayKey);
     const unsynced = historySync ? 0 : countUnsyncedUsage();
     const progress = historySync?.total ? `${historySync.done}/${historySync.total}` : '';
     const renderKey = [
       lang,
+      dayKey,
       activeTab,
       activeRange,
       modelsExpanded ? '1' : '0',

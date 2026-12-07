@@ -1966,11 +1966,19 @@ test('Manual failure does not pollute passive cooldown, closing Studio Home stop
     assert.deepEqual(reads, ['p0', 'p1'], 'closing Studio Home must prevent subsequent passive RPC batches');
   }
 
-  // 3. Two runtimes sharing localStorage preserve each other's saved conversations on saveUsageCache().
+  // 3. Two runtimes sharing localStorage preserve each other's saved conversations,
+  //    never overwrite newer disk usage when only toggling deleted, and never resurrect pruned records.
   {
     const { sandbox: { localStorage: sharedStorage } } = createPassiveQuotaSandbox({});
-    const summaries = {
+    sharedStorage.setItem(rollupKey, JSON.stringify({
+      sharedChat: { cascadeId: 'sharedChat', calls: 10, days: { '2026-12-06': { total: 100 } }, lastModifiedSec: 1000 },
+      prunedByA: { cascadeId: 'prunedByA', calls: 1, days: { '2026-12-01': { total: 10 } }, lastModifiedSec: 100, deleted: true },
+    }));
+    const summariesA = {
       winA: { stepCount: 500, lastModifiedTime: { seconds: 1796600000 } },
+      sharedChat: { stepCount: 500, lastModifiedTime: { seconds: 1796600020 } },
+    };
+    const summariesB = {
       winB: { stepCount: 500, lastModifiedTime: { seconds: 1796600010 } },
     };
     const svc = {
@@ -1978,15 +1986,26 @@ test('Manual failure does not pollute passive cooldown, closing Studio Home stop
         return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
       },
     };
-    const a = rendererHarness({ svc, summaries, storage: sharedStorage, usage: usageCore });
-    const b = rendererHarness({ svc, summaries, storage: sharedStorage, usage: usageCore });
+    const a = rendererHarness({ svc, summaries: summariesA, storage: sharedStorage, usage: usageCore });
+    const b = rendererHarness({ svc, summaries: summariesB, storage: sharedStorage, usage: usageCore });
     await a.runtime.fetchActiveConvo('winA');
+    // Simulate Window A updating sharedChat to 80 calls and pruning prunedByA on disk.
+    const onDisk = JSON.parse(sharedStorage.getItem(rollupKey));
+    onDisk.sharedChat = { ...onDisk.sharedChat, calls: 80, lastModifiedSec: 2000 };
+    delete onDisk.prunedByA;
+    sharedStorage.setItem(rollupKey, JSON.stringify(onDisk));
+
+    // Window B marks sharedChat deleted (missing from summariesB) and saves winB.
+    await b.runtime.refreshUsageRollup(true);
     await b.runtime.fetchActiveConvo('winB');
     const saved = JSON.parse(sharedStorage.getItem(rollupKey));
-    assert.deepEqual(Object.keys(saved).sort(), ['winA', 'winB']);
+    assert.deepEqual(Object.keys(saved).sort(), ['sharedChat', 'winA', 'winB']);
+    assert.equal(saved.sharedChat.calls, 80, 'deleted flag patch must preserve newer usage count on disk');
+    assert.equal(saved.sharedChat.deleted, true);
+    assert.equal(Object.hasOwn(saved, 'prunedByA'), false, 'unrelated save must not resurrect record pruned by another window');
   }
 
-  // 4. Midnight date rollover invalidates Home rollup aggregation cache.
+  // 4. Midnight date rollover invalidates both rollup aggregation cache and non-forced renderHomePanel DOM.
   {
     let aggCalls = 0;
     const usage = {
@@ -2003,12 +2022,16 @@ test('Manual failure does not pollute passive cooldown, closing Studio Home stop
     const svc = { async getCascadeTrajectory() { return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } }; } };
     const { runtime, advance } = rendererHarness({ svc, summaries: {}, dom: sandbox.document, usage });
     runtime.syncGreeting(true);
+    Object.defineProperty(runtime.panelEl, 'childElementCount', { get() { return this.children.length; }, configurable: true });
     const before = aggCalls;
-    runtime.renderHomePanel(true);
+    runtime.renderHomePanel(false);
     assert.equal(aggCalls, before, 'same-day render reuses cached aggregation');
+    const lastCellBefore = runtime.panelEl.querySelectorAll('.ag-cs-home-heat-cell').at(-1)?.getAttribute('data-tip');
     advance(24 * 3600 * 1000);
-    runtime.renderHomePanel(true);
+    runtime.renderHomePanel(false);
     assert.equal(aggCalls, before + 1, 'next local day invalidates rollup aggregation cache');
+    const lastCellAfter = runtime.panelEl.querySelectorAll('.ag-cs-home-heat-cell').at(-1)?.getAttribute('data-tip');
+    assert.notEqual(lastCellAfter, lastCellBefore, 'non-forced renderHomePanel refreshes heatmap date across midnight');
   }
 });
 
