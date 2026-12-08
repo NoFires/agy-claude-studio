@@ -36,12 +36,16 @@ const ALL_OFF_CONFIG = {
   turnBadges: false,
   hudTopBar: false,
   hudTopBarQuota: false,
+  hudTopBarQuotaLabel: 'reset', // A non-default label must not wake the HUD.
   hudBottomBar: false,
   hudRimProgress: false,
   effortSliderStyle: 'off',
   effortAccent: false,
   smoothCaret: false,
   sidebarRestyle: false,
+  sidebarPolish: false,
+  sidebarEmptyCollapse: false,
+  sidebarExtensionsSection: false,
   sidebarCompact: false,
   placeholderStyle: 'host',
   compactEnhance: false,
@@ -50,6 +54,11 @@ const ALL_OFF_CONFIG = {
   orchestratorSwitch: false,
   pluginPageTranslate: false,
   fileLinkContextMenu: false,
+  imageContextMenu: false,
+  pluginCardContextMenu: false,
+  fileTreeContextMenu: false,
+  compactChatLayout: false,
+  windowUnreadBadge: false,
   conversationFork: false,
   thoughtTranslate: false,
   thoughtAutoTranslate: false,
@@ -494,6 +503,11 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     assert.ok(items?.compactEnhance?.[0] && items?.compactEnhance?.[1], `${lang} must define compactEnhance`);
     assert.ok(items?.workedForSummary?.[0] && items?.workedForSummary?.[1], `${lang} must define workedForSummary`);
     assert.ok(items?.conversationFork?.[0] && items?.conversationFork?.[1], `${lang} must define conversationFork`);
+    assert.ok(items?.contextMenus?.[0] && items?.contextMenus?.[1], `${lang} must define contextMenus`);
+    for (const ctxKey of ['fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu']) {
+      assert.ok(items?.[ctxKey]?.[0] && items?.[ctxKey]?.[1], `${lang} must keep ${ctxKey} item metadata for toast labels`);
+      assert.ok(api.TEXTS[lang]?.contextMenuPills?.[ctxKey], `${lang} must define contextMenuPills.${ctxKey}`);
+    }
     assert.deepEqual(
       Array.from(items.stepTimelineStyle[2], ([v]) => v),
       ['guide', 'card', 'off'],
@@ -533,17 +547,24 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     'composerRestyle',
     'placeholderStyle',
     'sidebarRestyle',
+    'sidebarPolish',
+    'sidebarEmptyCollapse',
     'logoInk',
     'periodicSelector',
     'effortSliderStyle',
     'effortAccent',
   ]);
   assert.deepEqual(byId.efficiency, [
+    'compactChatLayout',
     'stepTimelineStyle',
     'workedForSummary',
     'orchestratorSwitch',
     'toolbarPluginPin',
     'fileLinkContextMenu',
+    'imageContextMenu',
+    'pluginCardContextMenu',
+    'fileTreeContextMenu',
+    'windowUnreadBadge',
     'conversationFork',
     'quotaAutoRetry',
     'compactEnhance',
@@ -554,13 +575,13 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     'thoughtAutoTranslate',
     'thoughtAutoExpand',
   ]);
-  assert.deepEqual(byId.labs, []);
+  assert.deepEqual(byId.labs, ['sidebarExtensionsSection']);
   assert.equal(api.SUB_ROW_KEYS.size, 0, 'all dependent rows use flat full-width Claude style');
   assert.equal(api.isRowDimmed('compactPreset', { compactEnhance: false }), true);
   assert.equal(api.isRowDimmed('compactPreset', { compactEnhance: true }), false);
   assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: true, ringMode: 'off' }), true);
-  assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: true, ringMode: 'context' }), true);
-  assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: true, ringMode: 'context-used' }), true);
+  assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: true, ringMode: 'context' }), false);
+  assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: true, ringMode: 'context-used' }), false);
   assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: true, ringMode: 'quota' }), false);
   assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: true, ringMode: 'quota-used' }), false);
 
@@ -596,15 +617,15 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
   const thoughtCfg = { thoughtTranslate: true, thoughtAutoTranslate: true, thoughtAutoExpand: true };
   assert.equal(api.getGroupBadgeInfo('thought', thoughtCfg, t, false).text, '2/2 on');
   assert.equal(api.getGroupBadgeInfo('thought', { ...thoughtCfg, receivePrerelease: false }, t, false).text, '2/2 on');
-  assert.equal(api.getGroupBadgeInfo('appearance', ALL_OFF_CONFIG, t, false).text, '0/7 on');
+  assert.equal(api.getGroupBadgeInfo('appearance', ALL_OFF_CONFIG, t, false).text, '0/9 on');
   assert.equal(
     api.getGroupBadgeInfo('appearance', { ...ALL_OFF_CONFIG, composerRestyle: false, placeholderStyle: 'studio' }, t, false).text,
-    '0/7 on',
+    '0/9 on',
     'hidden placeholderStyle must not count when composerRestyle is off',
   );
   assert.equal(
     api.getGroupBadgeInfo('appearance', { ...ALL_OFF_CONFIG, effortSliderStyle: 'claude', effortAccent: false }, t, false).text,
-    '1/7 on',
+    '1/9 on',
     'Claude effort slider counts as active even when effortAccent is off',
   );
   assert.equal(api.getGroupBadgeInfo('motion', ALL_OFF_CONFIG, t, false).text, '0/4 on');
@@ -613,9 +634,34 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     '0/4 on',
     'homeRipple must not count when homeLayout is off',
   );
-  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/8 on');
+  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/10 on');
+  for (const ctxKey of ['fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu']) {
+    assert.equal(
+      api.getGroupBadgeInfo('efficiency', { ...ALL_OFF_CONFIG, [ctxKey]: true }, t, false).text,
+      '1/10 on',
+      `single enabled ${ctxKey} counts as 1 composite context menu item`,
+    );
+    const omitted = { ...ALL_OFF_CONFIG };
+    delete omitted[ctxKey];
+    assert.equal(
+      api.getGroupBadgeInfo('efficiency', omitted, t, false).text,
+      '1/10 on',
+      `omitted ${ctxKey} defaults ON and counts as 1 composite item`,
+    );
+  }
+  assert.equal(
+    api.getGroupBadgeInfo('efficiency', {
+      ...ALL_OFF_CONFIG,
+      fileLinkContextMenu: true,
+      imageContextMenu: true,
+      pluginCardContextMenu: true,
+      fileTreeContextMenu: true,
+    }, t, false).text,
+    '1/10 on',
+    'all 4 enabled context menus count as 1 composite item',
+  );
   assert.equal(api.getGroupBadgeInfo('thought', ALL_OFF_CONFIG, t, false).text, '0/2 on');
-  assert.equal(api.getGroupBadgeInfo('labs', ALL_OFF_CONFIG, t, false).text, '0');
+  assert.equal(api.getGroupBadgeInfo('labs', ALL_OFF_CONFIG, t, false).text, '1');
   for (const lang of ['zh-CN', 'zh-TW', 'yue', 'en', 'ja']) {
     const loc = api.TEXTS[lang];
     assert.ok(loc.grpThought, `${lang} must define grpThought`);
@@ -724,6 +770,17 @@ test('all-switches-off runtime leaves zero quota retry widget, zero compact hint
   }
 });
 
+test('compact chat styles affect scoped spacing without overriding list or code flow', () => {
+  const rules = [...STYLE_CSS.matchAll(/(html\[data-ag-cs-style\]\[data-ag-cs-compact-chat="1"\][^{]+)\{([^}]+)\}/g)];
+  assert.ok(rules.length >= 4);
+  for (const [, selector, body] of rules) {
+    assert.match(selector, /\[data-testid="conversation-view"\]/);
+    assert.doesNotMatch(selector, /(?:>|\s)(?:li|ol|ul|pre|code)(?:[\s:>,]|$)/);
+    assert.doesNotMatch(body, /position:|transform:|display:|list-style:|overflow:/);
+  }
+  assert.ok(rules.some(([, selector, body]) => selector.includes('user-input-step') && /padding-block: 0\.15rem/.test(body)));
+});
+
 test('style.css has zero unguarded host visual rules active when all switches are OFF', () => {
   const noComments = STYLE_CSS.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
   const lines = noComments.split('\n');
@@ -735,6 +792,7 @@ test('style.css has zero unguarded host visual rules active when all switches ar
     if (/:not\(\[data-ag-cs-palette=["']?host["']?\]\)/.test(sel)) return true;
     // Active only when a specific feature switch is ON
     if (/data-ag-cs-(glass|composer|sidebar|sidebar-compact|effort-accent|smooth-caret|periodic|gemini-loader|home-ripple|rim|wf-summary|fork|fx-glass|fx-glow|fx-media|fx-scrollbar|fx-terminal|fx-voice)=["']?on/.test(sel)) return true;
+    if (/data-ag-cs-compact-chat=["']?1/.test(sel)) return true;
     if (/data-ag-cs-step-timeline=["']?(guide|card)/.test(sel)) return true;
     if (/data-ag-cs-native-ctx-ring=["']?hide/.test(sel)) return true;
     if (/data-ag-cs-home=["']?(studio|classic)/.test(sel)) return true;
@@ -742,10 +800,17 @@ test('style.css has zero unguarded host visual rules active when all switches ar
     if (/data-ag-cs-logo-ink=["']?(accent|foreground)/.test(sel)) return true;
     if (/data-ag-cs-pin-sidecar=["']?studio/.test(sel)) return true;
     // Active only on JS-tagged transient states or own plugin elements
+    // Native indicator markers are only written with usage stats active and are
+    // removed when that parent turns off, even when the native ring stays visible.
+    // A native panel can be quiet only while a Studio-owned refresh is active.
+    if (/\[data-testid="context-usage-panel"\]\[data-ag-cs-native-quiet="1"\]/.test(sel)) return true;
+    if (/\[data-testid="context-usage-indicator"\]\[data-ag-cs-native-ctx-(?:pct\]|level="(?:warn|danger)"\])/.test(sel)) return true;
+    // Exact P13 runtime-owned host markers, stripped on feature disable or uninstall.
+    if (/\[data-ag-cs-(?:tree-row="1"|project-active="1"|empty-placeholder="hidden")\]/.test(sel)) return true;
     if (/data-ag-cs-(dock-open|dock-solo|dock-inset|dock-dragging|dock-hidden|docked-slot|dock-aux-max|periodic-open|glass-search|caret-host|caret-typing|caret-visible|convo-crab|crab-anchor|crab-tucked|crab-lifted|home-crab-tips|home-sheet|in-home|inline-model-wrap|has-effort|has-hud-widgets|has-periodic|has-pin|has-glyph|takeover|thought-scroll|queued|quota-retry|quota-banner|quota-slot|quota-slim-active|quota-head|quota-head-has-close|quota-unwrap|quota-title|quota-no-icon|quota-body|quota-summary|quota-actions|quota-plans-hidden|quota-close|quota-trim-turn|quota-typea-hidden|gemini-loader-host|hud-compact|cjk|placeholder|rim|smooth-caret)/.test(sel)) return true;
     if (/\.ag-cs-|#ag-cs-/.test(sel)) return true;
     // Pure variable definitions on html[data-ag-cs-style] / palette="host" (no visual property mutations on host elements)
-    if (/^html\[data-ag-cs-style\](?:\[data-ag-cs-palette="host"\])?(?:\[data-ag-cs-host-theme="(?:light|dark)"\])?(?:\s*>\s*body\.(?:theme-light|light-theme|light))?$/.test(sel)) return true;
+    if (/^html\[data-ag-cs-style\](?:\[data-ag-cs-palette="host"\])?(?:\[data-ag-cs-host-theme="(?:light|dark)"\])?(?:\[data-ag-cs-quota-ring-style="(?:claude|apple)"\])?(?:\s*>\s*body\.(?:theme-light|light-theme|light))?$/.test(sel)) return true;
     return false;
   }
 
@@ -838,13 +903,22 @@ test('all-off owns no resources; the same controller can wake and sleep repeated
     assertIdle();
     assert.equal(dom.observerConstructions(), 0);
     assert.equal(host.hasAttribute('data-ag-cs-rim'), false);
-    for (const singleSwitch of [{ fileLinkContextMenu: true }, { conversationFork: true }, { glassEffect: true }, { usageStatsEnabled: true }, { quotaAutoRetry: true }, { thoughtTranslate: true }]) {
+    // Locked Labs demo: stale sidebarExtensionsSection=true in file config or localStorage must stay dormant.
+    dom.sandbox.localStorage.setItem('agy_claude_style_settings_v1', JSON.stringify({ sidebarExtensionsSection: true }));
+    ctl.refreshConfig({ sidebarExtensionsSection: true });
+    assertIdle();
+    ctl.refreshConfig();
+    assertIdle();
+    dom.sandbox.localStorage.removeItem('agy_claude_style_settings_v1');
+    for (const singleSwitch of [{ compactChatLayout: true }, { windowUnreadBadge: true }, { fileLinkContextMenu: true }, { imageContextMenu: true }, { pluginCardContextMenu: true }, { fileTreeContextMenu: true }, { conversationFork: true }, { glassEffect: true }, { usageStatsEnabled: true }, { quotaAutoRetry: true }, { thoughtTranslate: true },
+      { sidebarPolish: true }, { sidebarEmptyCollapse: true }]) {
       ctl.refreshConfig(singleSwitch);
       const active = dom.resources();
       assert.ok(active.observers > 0 && active.timers > 0 && active.document >= 17 && active.window >= 3);
       assert.equal(storeSubs.size, 1);
       assert.notEqual(proto.measureText, native);
       assert.equal(dom.docEl.getAttribute('data-ag-cs-style'), '1');
+      assert.equal(dom.docEl.getAttribute('data-ag-cs-compact-chat'), singleSwitch.compactChatLayout ? '1' : null);
       ctl.refreshConfig(singleSwitch);
       assert.equal(dom.resources().document, active.document);
       for (const fn of storeSubs) fn(); // queues a debounce that must not survive detach
@@ -864,17 +938,31 @@ test('dormancy classification accounts for every default and config validator', 
   const b = RUNTIME.indexOf('\n  }', a) + 4;
   const disabled = vm.runInNewContext(`(${RUNTIME.slice(a, b)})`);
   const passive = ['configSchemaVersion', 'pollIntervalMs', 'autoRelaunchWithCdp', 'exitOnHostClose',
-    'sidebarGlassOpacity', 'homeRipple', 'placeholderStyle', 'effortAccent',
-    'inlineStats', 'ringMode', 'nativeContextRing', 'turnBadges', 'hudTopBar', 'hudTopBarMode', 'hudTopBarQuota', 'hudBottomBar', 'hudRimProgress',
+    'sidebarGlassOpacity', 'homeRipple', 'placeholderStyle', 'effortAccent', 'sidebarExtensionsSection',
+    'inlineStats', 'ringMode', 'quotaRingStyle', 'nativeContextRing', 'turnBadges', 'hudTopBar', 'hudTopBarMode', 'hudTopBarQuota', 'hudTopBarQuotaLabel', 'hudBottomBar', 'hudRimProgress',
     'compactPreset', 'compactCustomText',
-    'pluginPageTranslate', 'i18nIgnoreSelectors', 'pinnedToolbarPlugins', 'receivePrerelease',
+    'pluginPageTranslate', 'translationDepth', 'i18nIgnoreSelectors', 'pinnedToolbarPlugins', 'receivePrerelease',
     'thoughtAutoTranslate', 'thoughtAutoExpand'];
+  assert.equal(cdp.sanitizeConfig({ sidebarExtensionsSection: true }).sidebarExtensionsSection, false, 'Labs demo lock must clamp sidebarExtensionsSection to false');
   for (const key of new Set([...Object.keys(cdp.DEFAULT_CONFIG), ...Object.keys(cdp.CONFIG_VALIDATORS)])) {
     const val = key === 'nativeContextRing' ? 'hide' : typeof cdp.DEFAULT_CONFIG[key] === 'boolean' ? true : cdp.DEFAULT_CONFIG[key];
     assert.equal(disabled({ ...ALL_OFF_CONFIG, [key]: val }), passive.includes(key), key);
   }
+  assert.equal(disabled({ ...ALL_OFF_CONFIG, translationDepth: 'keep-terms' }), true, 'term overlay has no independent lifecycle');
+  const { sidebarPolish, sidebarEmptyCollapse, sidebarExtensionsSection, ...previousConfig } = ALL_OFF_CONFIG;
+  assert.equal(disabled(previousConfig), true, 'previous configs lacking the opt-in sidebar keys stay dormant');
   assert.equal(disabled({ ...ALL_OFF_CONFIG, receivePrerelease: false, thoughtTranslate: true }), false, 'thoughtTranslate wakes runtime without receivePrerelease');
   assert.equal(disabled({ ...ALL_OFF_CONFIG, conversationFork: false, glassEffect: false, sidebarGlassOpacity: 40 }), true, 'non-default sidebarGlassOpacity stays dormant when glassEffect is off');
+  assert.equal(cdp.DEFAULT_CONFIG.fileLinkContextMenu, true);
+  assert.equal(cdp.DEFAULT_CONFIG.imageContextMenu, true);
+  assert.equal(cdp.DEFAULT_CONFIG.pluginCardContextMenu, true);
+  assert.equal(cdp.DEFAULT_CONFIG.fileTreeContextMenu, true);
+  for (const ctxKey of ['fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu']) {
+    const omitted = { ...ALL_OFF_CONFIG };
+    delete omitted[ctxKey];
+    assert.equal(disabled(omitted), false, `omitted ${ctxKey} defaults ON and wakes runtime`);
+    assert.equal(disabled({ ...ALL_OFF_CONFIG, [ctxKey]: true }), false, `${ctxKey}=true wakes runtime`);
+  }
   assert.equal(
     disabled({ ...ALL_OFF_CONFIG, usageStatsEnabled: false, inlineStats: true, ringMode: 'quota', turnBadges: true, hudTopBar: true, hudBottomBar: true, hudRimProgress: true }),
     true,
@@ -927,7 +1015,7 @@ test('standalone CDP removal restores host DOM and PDF guard without relying on 
     if (failure !== 'throws') delete dom.sandbox.__agCsCleanups;
     dom.window.__agClaudeStudio = failure === 'absent' ? undefined : { destroy() { throw Error('stale controller'); } };
     const rootAttrs = 'style palette home composer sidebar sidebar-compact logo-ink pin-sidecar smooth-caret gemini-loader native-ctx-ring';
-    const hostAttrs = 'placeholder queued takeover rim crab-anchor caret-host caret-typing caret-visible crab-lifted has-effort';
+    const hostAttrs = 'placeholder queued takeover rim crab-anchor caret-host caret-typing caret-visible crab-lifted has-effort tree-row project-active empty-project empty-placeholder';
     const host = dom.makeEl('div', { className: 'native ag-cs-effort-badge ag-cs-thought-orig-hidden', attrs: { 'data-testid': 'native' } });
     dom.body.appendChild(host);
     for (const [el, attrs] of [[dom.docEl, rootAttrs], [host, hostAttrs]]) {
@@ -936,7 +1024,7 @@ test('standalone CDP removal restores host DOM and PDF guard without relying on 
     const vars = ['--ag-cs-rim-color', '--ag-cs-crab-lift', '--ag-cs-effort-cut'];
     for (const prop of vars) host.style.setProperty(prop, 'test');
     host.style.setProperty('margin-bottom', '14px');
-    for (const cls of ['ag-cs-page-translate-btn', 'ag-cs-file-menu', 'ag-cs-file-toast', 'ag-cs-script-chat-card']) {
+    for (const cls of ['ag-cs-page-translate-btn', 'ag-cs-file-menu', 'ag-cs-file-toast', 'ag-cs-script-chat-card', 'ag-cs-sidebar-extensions']) {
       host.appendChild(dom.makeEl('div', { className: cls }));
     }
     host.appendChild(dom.makeEl('style', { id: 'ag-cs-periodic-dynamic' }));

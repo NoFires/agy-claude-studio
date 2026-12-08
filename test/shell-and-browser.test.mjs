@@ -366,12 +366,12 @@ test('Bug 1a & 1c: v2.37.0 inset-shell dock reserves 46px safe-area, uncaps righ
   // Verify Bug 1c aux-pane outer wrapper & [data-split-sized] clamping CSS rules
   assert.match(
     cssNoComments,
-    /\[data-testid="aux-pane-split"\][^\{]*>\s*:last-child:not\(\.ag-cs-pinned-dock\)\s*\{[^}]*max-width:\s*min\(calc\(100%\s*-\s*300px\s*-\s*var\(--ag-cs-dock-w,\s*310px\)\s*-\s*1px\),/,
-    'Outer aux pane wrapper (> :last-child:not(.ag-cs-pinned-dock)) must clamp width against 300px chat + dockW'
+    /\[data-testid="aux-pane-split"\][^\{]*>\s*:last-child:not\(\.ag-cs-pinned-dock\)\s*\{[^}]*max-width:\s*min\(calc\(100%\s*-\s*340px\s*-\s*var\(--ag-cs-dock-w,\s*310px\)\s*-\s*1px\),/,
+    'Outer aux pane wrapper (> :last-child:not(.ag-cs-pinned-dock)) must clamp width against 340px chat + dockW'
   );
   assert.match(
     cssNoComments,
-    /\[data-testid="aux-pane-split"\][^\{]*>\s*:last-child:not\(\.ag-cs-pinned-dock\)\s*>\s*\[data-split-sized\]\s*\{[^}]*max-width:\s*calc\(var\(--ag-cs-split-w,\s*var\(--split-root-size,\s*100vw\)\)\s*-\s*300px\s*-\s*var\(--ag-cs-dock-w,\s*310px\)\s*-\s*1px\)\s*!important;/,
+    /\[data-testid="aux-pane-split"\][^\{]*>\s*:last-child:not\(\.ag-cs-pinned-dock\)\s*>\s*\[data-split-sized\]\s*\{[^}]*max-width:\s*calc\(var\(--ag-cs-split-w,\s*var\(--split-root-size,\s*100vw\)\)\s*-\s*340px\s*-\s*var\(--ag-cs-dock-w,\s*310px\)\s*-\s*1px\)\s*!important;/,
     'Inner [data-split-sized] must clamp width with --ag-cs-split-w / --split-root-size fallback'
   );
 

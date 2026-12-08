@@ -316,7 +316,7 @@ test('ensureLoopbackNoProxy appends missing loopback hosts without clobbering', 
   const env = { NO_PROXY: 'corp.local,127.0.0.1' };
   cdp.ensureLoopbackNoProxy(env);
   assert.equal(env.NO_PROXY, 'corp.local,127.0.0.1,localhost,::1,[::1]');
-  assert.equal(env.no_proxy, 'localhost,127.0.0.1,::1,[::1]');
+  assert.equal(env.no_proxy, env.NO_PROXY);
   const before = env.NO_PROXY;
   cdp.ensureLoopbackNoProxy(env);
   assert.equal(env.NO_PROXY, before);
@@ -343,9 +343,7 @@ test('prepareBackgroundProcess moves cwd into the state dir (injected) and is no
   assert.equal(process.cwd(), initialCwd);
 });
 
-test('sidecar and MCP host call prepareBackgroundProcess only in entrypoint blocks', () => {
-  const sidecar = fs.readFileSync(path.join(root, 'sidecars', 'studio', 'main.mjs'), 'utf8');
-  assert.match(sidecar, /if \(isSameEntryPath\(invokedPath, currentPath\)\) \{\s*cdp\.prepareBackgroundProcess\(\);/);
+test('MCP host calls prepareBackgroundProcess only in its entrypoint block', () => {
   const host = fs.readFileSync(path.join(root, 'plugin', 'mcp-host.js'), 'utf8');
   assert.match(host, /if \(require\.main === module\) \{\s*require\('\.\.\/src\/cdp'\)\.prepareBackgroundProcess\(\{ createDir: false \}\);/);
 });

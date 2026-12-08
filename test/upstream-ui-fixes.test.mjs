@@ -429,7 +429,7 @@ function createDomSandbox(opts = {}) {
     location: windowObj.location,
     navigator: { userAgent: 'Mock' },
     performance: { now: () => nowMs },
-    MutationObserver: class {
+    MutationObserver: opts.MutationObserver || class {
       observe() {}
       disconnect() {}
     },
@@ -1027,4 +1027,134 @@ test('Titlebar inset-shell sampling, oklab/srgb scrim parsing, and media-modal /
   assert.equal(calls[calls.length - 1].color, '#0d0d0d', 'oklab(0 0 0 / 0.5) scrim must composite over #191919');
 
   dom.window.__agClaudeStudio.destroy();
+});
+
+test('Home cold start and observer-only active/Home transitions rebind sheet, HUD, caret and mascot', () => {
+  let observeMutations, observerOptions, stopped = false;
+  const dom = createDomSandbox({ MutationObserver: class {
+    constructor(callback) { this.callback = callback; }
+    observe(node, opts) {
+      if (opts.characterData && opts.attributeFilter?.includes('data-cascade-id')) {
+        observeMutations = this.callback;
+        observerOptions = opts;
+      }
+    }
+    disconnect() { if (this.callback === observeMutations) stopped = true; }
+  } });
+  const add = (parent, tag = 'div', attrs = {}) => {
+    const el = dom.document.createElement(tag);
+    for (const [key, val] of Object.entries(attrs)) el.setAttribute(key, val);
+    return parent.appendChild(el);
+  };
+  const makeHome = () => {
+    const sheet = add(dom.body, 'div', { class: 'agy-sheet' });
+    const greeting = add(sheet, 'div', { 'data-testid': 'home-greeting' });
+    const title = add(greeting, 'h1');
+    title.textContent = 'Original';
+    return { sheet, title };
+  };
+  const home = makeHome();
+  // Detached/kept-alive cards and the address bar may still identify the previous chat.
+  const cid = '11111111-1111-1111-1111-111111111111';
+  const box = add(home.sheet, 'div', { 'data-testid': 'agent-input-box', 'data-cascade-id': cid });
+  const card = add(box, 'div', { class: 'surface-composer-card' });
+  add(add(card), 'div', { contenteditable: 'true' });
+  const footer = add(card, 'div', { 'data-testid': 'input-box-bottom-toolbar' });
+  const res = vm.runInNewContext(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, language: 'en',
+    homeLayout: 'studio', homeRipple: true, usageStatsEnabled: true, inlineStats: true, mascot: 'crab',
+  }), dom.sandbox);
+  assert.equal(res.status, 'ok');
+  const notify = (record) => {
+    if (record.type === 'attributes') assert.ok(observerOptions.attributeFilter.includes(record.attributeName));
+    dom.advanceNow(200);
+    observeMutations([record]);
+    dom.flushRaf();
+  };
+  assert.equal(card._agCsLastData.cascadeId, '', 'Home ignores stale scoped and URL IDs');
+  assert.ok(footer.querySelector('.ag-cs-inline-stats'), 'known native Home toolbar can seat widgets');
+  assert.ok(card.querySelector('.ag-cs-crab'));
+  assert.ok(card.querySelector('.ag-cs-smooth-caret'));
+  assert.equal(home.title.textContent, "What's up next?");
+  assert.equal(home.sheet.getAttribute('data-ag-cs-in-home'), '1');
+  const firstPanel = home.sheet.querySelector('.ag-cs-home-panel-seat');
+  const firstRipple = home.sheet.querySelector('.ag-cs-ripple-host');
+  assert.ok(firstPanel && firstRipple);
+
+  const view = add(dom.body, 'div', { 'data-testid': 'conversation-view', 'data-cascade-id': cid });
+  view.appendChild(box);
+  footer.className = 'agy-composer-footer';
+  home.sheet.setAttribute('data-visible', 'false');
+  notify({ type: 'attributes', target: home.sheet, attributeName: 'data-visible' });
+  assert.equal(card._agCsLastData.cascadeId, cid);
+  assert.equal(home.title.textContent, 'Original');
+  assert.equal(firstPanel.isConnected, false);
+  assert.equal(firstRipple.isConnected, false);
+  assert.equal(home.sheet.hasAttribute('data-ag-cs-in-home'), false);
+
+  const next = makeHome();
+  next.sheet.appendChild(box);
+  view.setAttribute('data-visible', 'false');
+  notify({ type: 'attributes', target: view, attributeName: 'data-visible' });
+  assert.equal(card._agCsLastData.cascadeId, '');
+  assert.equal(next.title.textContent, "What's up next?");
+  assert.equal(next.sheet.querySelectorAll('.ag-cs-home-panel-seat').length, 1);
+  assert.equal(next.sheet.querySelectorAll('.ag-cs-ripple-host').length, 1);
+  assert.equal(home.sheet.querySelector('.ag-cs-ripple-host'), null);
+  assert.equal(card.querySelectorAll('.ag-cs-crab').length, 1);
+
+  dom.window.__agClaudeStudio.destroy();
+  assert.equal(stopped, true);
+  assert.equal(next.title.textContent, 'Original');
+  assert.equal(next.sheet.hasAttribute('data-ag-cs-in-home'), false);
+  for (const sel of ['.ag-cs-home-panel-seat', '.ag-cs-ripple-host', '.ag-cs-inline-stats', '.ag-cs-smooth-caret', '.ag-cs-crab']) {
+    assert.equal(dom.document.querySelector(sel), null, sel);
+  }
+});
+
+test('A root URL, sidebar button, or greeting outside a dedicated main sheet is not Home', () => {
+  for (const shape of ['unscoped', 'mixed', 'secondary', 'hidden']) {
+    const dom = createDomSandbox();
+    dom.sandbox.location.pathname = '/';
+    const parent = dom.document.createElement('div');
+    dom.body.appendChild(parent);
+    if (shape === 'secondary') parent.setAttribute('data-testid', 'side-panel-v2');
+    if (shape === 'hidden') parent.setAttribute('aria-hidden', 'true');
+    const sheet = dom.document.createElement('div');
+    if (shape !== 'unscoped') sheet.className = 'agy-sheet';
+    parent.appendChild(sheet);
+    const item = (id) => {
+      const el = dom.document.createElement('div');
+      el.setAttribute('data-testid', id);
+      return sheet.appendChild(el);
+    };
+    item('new-conversation-button');
+    if (shape === 'mixed') item('conversation-view');
+    const title = item('home-greeting').appendChild(dom.document.createElement('h1'));
+    title.textContent = 'Native';
+    vm.runInNewContext(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, language: 'en' }), dom.sandbox);
+    assert.equal(title.textContent, 'Native', shape);
+    assert.equal(sheet.hasAttribute('data-ag-cs-in-home'), false, shape);
+    assert.equal(dom.document.querySelector('.ag-cs-ripple-host'), null, shape);
+    assert.equal(dom.document.querySelector('.ag-cs-home-panel-seat'), null, shape);
+    dom.window.__agClaudeStudio.destroy();
+  }
+});
+
+test('orphan cleanup clears dock variables from the parent without mutating React slot styles', () => {
+  const dom = createDomSandbox();
+  const parent = dom.body.appendChild(dom.document.createElement('div'));
+  const slot = parent.appendChild(dom.document.createElement('div'));
+  slot.setAttribute('data-testid', 'sidecar-iframe-slot');
+  slot.setAttribute('data-ag-cs-docked-slot', '1');
+  slot.style.setProperty('left', '12px');
+  parent.style.setProperty('--ag-cs-dock-slot-left', '88px');
+  let styleMutations = 0;
+  slot.style.removeProperty = slot.style.setProperty = () => { styleMutations++; };
+
+  vm.runInNewContext(cdp.REMOVE_EXPRESSION, dom.sandbox);
+  assert.equal(styleMutations, 0);
+  assert.equal(parent.style.getPropertyValue('--ag-cs-dock-slot-left'), '');
+  assert.equal(slot.hasAttribute('data-ag-cs-docked-slot'), false);
+  assert.equal(slot.style.getPropertyValue('left'), '12px');
+  assert.equal(slot.parentElement, parent);
 });

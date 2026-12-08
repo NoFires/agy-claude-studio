@@ -1,12 +1,10 @@
 import test from 'node:test';
-import { verifyNativeToggle } from './helpers/native-watcher-toggle.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -90,10 +88,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const cdp = require(path.join(ROOT_DIR, 'src', 'cdp.js'));
 
 function createMockCdpServer() {
-  const receivedCalls = [];
   const sockets = new Set();
-  let claudeStyleMounted = false;
-  let lastInjectedExpr = null;
   let lastRemovedExpr = null;
 
   function encodeWsTextFrame(str) {
@@ -125,29 +120,10 @@ function createMockCdpServer() {
   }
 
   function handleCdpCommand(socket, msg) {
-    receivedCalls.push(msg);
     let result = {};
-    if (msg.method === 'Page.addScriptToEvaluateOnNewDocument') {
-      result = { identifier: 'script-' + receivedCalls.length };
-    } else if (msg.method === 'Runtime.evaluate') {
-      const expr = msg.params && msg.params.expression ? msg.params.expression : '';
-      if (expr === 'Boolean(window.__agClaudeStudio)') {
-        result = { result: { type: 'boolean', value: claudeStyleMounted } };
-      } else if (expr.includes('delete globalThis.__agCsUiMain')) {
-        lastRemovedExpr = expr;
-        claudeStyleMounted = false;
-        result = { result: { type: 'object', value: { removed: 3 } } };
-      } else {
-        lastInjectedExpr = expr;
-        claudeStyleMounted = true;
-        const evalStatus = expr.includes("status: 'refreshed'") ? 'refreshed' : 'ok';
-        result = {
-          result: {
-            type: 'object',
-            value: { version: cdp.PLUGIN_VERSION, status: evalStatus, state: { mounted: true } },
-          },
-        };
-      }
+    if (msg.method === 'Runtime.evaluate') {
+      lastRemovedExpr = msg.params.expression;
+      result = { result: { type: 'object', value: { removed: 3 } } };
     }
     sendWsMessage(socket, { id: msg.id, result });
   }
@@ -262,20 +238,6 @@ function createMockCdpServer() {
       await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
       return server.address().port;
     },
-    emitBindingCalled(name, payload) {
-      for (const s of sockets) {
-        sendWsMessage(s, {
-          method: 'Runtime.bindingCalled',
-          params: { name, payload: JSON.stringify(payload) },
-        });
-      }
-    },
-    getCalls() {
-      return receivedCalls;
-    },
-    getLastInjectedExpr() {
-      return lastInjectedExpr;
-    },
     getLastRemovedExpr() {
       return lastRemovedExpr;
     },
@@ -319,17 +281,8 @@ test('installer manifest validators match inject.js and cdp.js defaults', () => 
 
 test('unified artifact naming, native plugin payload, and version parity stay consistent', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
-  const csClient = fs.readFileSync(path.join(ROOT_DIR, 'installer', 'common', 'CdpClient.cs'), 'utf8');
-  const csSetup = fs.readFileSync(path.join(ROOT_DIR, 'installer', 'setup', 'Program.cs'), 'utf8');
-
   assert.equal(cdp.PLUGIN_VERSION, pkg.version);
-  assert.equal(csClient.match(/GetString\(raw, "version", "([^"]+)"\)/)?.[1], pkg.version);
-  const csSetupFallback = csSetup.match(/const string FallbackVersion = "([^"]+)"/)?.[1];
-  assert.equal(csSetupFallback, pkg.version);
-  assert.match(csSetup, /SetValue\("DisplayVersion", version \?\? FallbackVersion/);
-  assert.match(csSetup, /return InstallerCore\.FallbackVersion;/);
-  const csSetupExtraVers = [...csSetup.matchAll(/"(\d+\.\d+\.\d+)"/g)].map((m) => m[1]).filter((v) => v !== pkg.version);
-  assert.deepEqual(csSetupExtraVers, []);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'plugin.json'), 'utf8')).version, pkg.version);
 
   assert.equal(normalizeVersion('v2.1.0'), '2.1.0');
   assert.equal(normalizeVersion('2.1.0'), '2.1.0');
@@ -347,7 +300,12 @@ test('unified artifact naming, native plugin payload, and version parity stay co
   });
   assert.equal(createManifest('v2.3.2-beta.1').version, '2.3.2-beta.1');
 
-  const payload = collectPluginPayloadFiles(pkg.version);
+  // A different build version must reach the embedded ZIP's root manifest, not the locale manifest.
+  const buildVersion = '8.7.6-beta.5';
+  const payload = collectPluginPayloadFiles(buildVersion);
+  const manifests = payload.entries.filter((entry) => entry.name === 'manifest.json');
+  assert.equal(manifests.length, 1);
+  assert.equal(JSON.parse(manifests[0].data.toString('utf8')).version, buildVersion);
   const names = new Set(payload.entries.map((e) => e.name));
   assert.ok(names.has('plugin.json'));
   assert.ok(names.has('src/ai-translate-core.js'));
@@ -382,13 +340,11 @@ test('unified artifact naming, native plugin payload, and version parity stay co
   assert.equal(names.has('assets/agy-gemini-clawd.png'), false, 'Large source PNG must not be bundled into plugin release');
   assert.equal(payload.icon.source, path.join(ROOT_DIR, 'assets', 'agy-gemini-clawd.ico'));
   assert.equal(fs.existsSync(path.join(ROOT_DIR, 'companion')), false, 'Obsolete companion/ directory must not exist');
-  assert.ok(names.has('manifest.json'));
   assert.equal(names.has('agy-claude-studio-watcher.exe'), false, 'Native plugin payload must not bundle standalone watcher exe');
 });
 
 test('Windows C# sources define native plugin installer contract and stay strictly C# 5 compatible', () => {
   const csClient = fs.readFileSync(path.join(ROOT_DIR, 'installer', 'common', 'CdpClient.cs'), 'utf8');
-  const csWatcher = fs.readFileSync(path.join(ROOT_DIR, 'installer', 'watcher', 'Program.cs'), 'utf8');
   const csSetup = fs.readFileSync(path.join(ROOT_DIR, 'installer', 'setup', 'Program.cs'), 'utf8');
 
   assert.match(csClient, /public\s+const\s+int\s+DefaultStartupGraceSeconds\s*=\s*90\s*;/);
@@ -405,17 +361,16 @@ test('Windows C# sources define native plugin installer contract and stay strict
   assert.ok(createManifest('v2.1.0').parts.includes('sidecar-core.js'), 'Installer manifest must bundle sidecar-core.js');
   assert.equal(csClient.includes('System.Windows.Forms'), false, 'CdpClient.cs must not reference System.Windows.Forms');
 
-  assert.match(csWatcher, /--launch/);
-  assert.match(csWatcher, /--startup-grace/);
-  assert.match(csWatcher, /AG_WATCH_POLL_MS/);
-  assert.ok(csWatcher.includes('BootstrapScriptId'));
-  assert.ok(csWatcher.includes('ConfigScriptId'));
-  assert.ok(csWatcher.includes('GetConfigBool(initCfg, "autoRelaunchWithCdp", true)'));
-  assert.ok(csWatcher.includes('GetConfigBool(nextCfg, "autoRelaunchWithCdp", true)'));
-  assert.equal(csWatcher.includes('GetConfigBool(nextCfg, "autoRelaunchWithCdp")'), false);
-  assert.equal(csWatcher.includes('"autoRelaunchWithCdp", false'), false);
-  assert.equal(csWatcher.includes('System.Windows.Forms'), false, 'watcher/Program.cs must not reference System.Windows.Forms');
-
+  // The E2E bypasses the real GUI and uninstall registry under its test system root.
+  // Check that both use the same value exercised through --status.
+  assert.match(csSetup, /PluginManifest\.ReadVersion\(MiniJson\.ParseObject\(/);
+  // Legacy cleanup is destructive. Neutral display metadata is OK for --status,
+  // but install must reject an unreadable embedded manifest before the first write.
+  assert.match(csSetup, /EmbeddedVersion\s*=\s*PayloadVersion\s*\?\?\s*PluginManifest\.UnknownVersion/);
+  assert.match(csSetup, /OperationResult RunInstall\([^)]*\)\s*\{(?:\s|\/\/[^\n]*\n)*if \(PayloadVersion == null\)\s*throw new InvalidDataException/);
+  assert.match(csClient, /m\.Version\s*=\s*ReadVersion\(raw\)/);
+  assert.match(csSetup, /verLbl\.Text\s*=\s*"v"\s*\+\s*InstallerCore\.EmbeddedVersion/);
+  assert.match(csSetup, /SetValue\("DisplayVersion",\s*EmbeddedVersion\b/);
   assert.match(csSetup, /TargetPath[\s\S]*?antigravityExe/);
   assert.ok(csSetup.includes('--remote-debugging-port=0'), 'Direct shortcut must launch Antigravity with --remote-debugging-port=0');
   assert.ok(csSetup.includes('agy-gemini-clawd.ico'), 'Installer must use Gemini x Clawd icon for shortcuts');
@@ -428,7 +383,7 @@ test('Windows C# sources define native plugin installer contract and stay strict
   assert.ok(csSetup.includes('SetHostPluginEnabled'));
 
   const csFiles = listCsFiles(path.join(ROOT_DIR, 'installer'));
-  assert.ok(csFiles.length >= 4, 'found installer C# source files');
+  csFiles.push(path.join(ROOT_DIR, 'scripts', 'WindowsFileAction.cs'));
   for (const file of csFiles) {
     const src = fs.readFileSync(file, 'utf8');
     const rel = path.relative(ROOT_DIR, file);
@@ -532,7 +487,10 @@ test(
       assert.ok(fs.existsSync(pluginZip));
       assert.ok(zipRes.fileCount >= 30);
 
-      const buildRes = buildInstaller({ outputPath: installerExe });
+      // A release override differs from package.json and plugin.json inside this fixture.
+      // Only the manifest at the root of AGY_PAYLOAD.zip contains this value.
+      const installerVersion = '8.7.6-beta.5';
+      const buildRes = buildInstaller({ outputPath: installerExe, version: installerVersion });
       assert.ok(fs.existsSync(installerExe));
       assert.ok(buildRes.sizeBytes > 150 * 1024);
       assert.equal(
@@ -541,6 +499,28 @@ test(
         'Installer uses Gemini x Clawd icon from assets/'
       );
       assert.equal(fs.existsSync(path.join(ROOT_DIR, 'companion')), false, 'Obsolete companion/ directory must not exist');
+
+      // Exercise the shared version parser in the compiled assembly without touching HKCU.
+      const probe = `
+        $ErrorActionPreference = 'Stop'
+        $setup = [Reflection.Assembly]::LoadFrom($env:AGY_TEST_SETUP)
+        $core = $setup.GetType('AgyClaudeStudio.Installer.InstallerCore', $true)
+        $readVersion = $core.GetMethod('ReadEmbeddedVersion', [Reflection.BindingFlags]'Static, NonPublic')
+        # Ordinary framework assemblies contain no AGY_PAYLOAD.zip. No install or host mutation.
+        if ($null -ne $readVersion.Invoke($null, @([string].Assembly))) {
+          throw 'Missing embedded manifest must not authorize an upgrade'
+        }
+        $path = Join-Path $env:AGY_TEST_DIR 'manifest.json'
+        foreach ($json in @('{}', '{"version":null}', '{"version":42}', '{"version":"  "}')) {
+          [IO.File]::WriteAllText($path, $json)
+          if ([AgyClaudeStudio.PluginManifest]::Load($env:AGY_TEST_DIR).Version -ne '0.0.0') {
+            throw "Expected neutral version for $json"
+          }
+        }`;
+      const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(probe, 'utf16le').toString('base64')], {
+        env: { ...process.env, AGY_TEST_SETUP: installerExe, AGY_TEST_DIR: workDir }, windowsHide: true, timeout: 15000,
+      });
 
       // 1) --status reports legacy installs and not yet installed
       await runExe(
@@ -551,6 +531,7 @@ test(
       );
       const st = JSON.parse(fs.readFileSync(outStatus, 'utf8'));
       assert.equal(st.installed, false);
+      assert.equal(st.installerVersion, installerVersion, 'must read version from the EXE before extraction');
       assert.equal(st.installType, 'native-plugin');
       assert.equal(st.installDir, pluginDir);
       assert.equal(st.antigravityExe, mockAgExe);
@@ -589,6 +570,7 @@ test(
 
       // Safeguard 2: Complete native plugin deployed & enabled in host config (without touching unrelated keys)
       assert.ok(fs.existsSync(path.join(pluginDir, 'plugin.json')));
+      assert.equal(JSON.parse(fs.readFileSync(path.join(pluginDir, 'manifest.json'), 'utf8')).version, installerVersion);
       assert.ok(fs.existsSync(path.join(pluginDir, 'hooks.json')));
       assert.ok(fs.existsSync(path.join(pluginDir, 'sidecars', 'studio', 'main.mjs')));
       assert.ok(fs.existsSync(path.join(pluginDir, 'skills', 'studio-doctor', 'SKILL.md')));
@@ -662,115 +644,31 @@ test(
 );
 
 test(
-  'legacy C# watcher compiles cleanly and passes WindowsFileAction STA, HostEnabled fail-safe, and native toggle checks',
-  { skip: process.platform !== 'win32' ? 'Windows-only C# watcher regression test' : false },
-  async () => {
-    const workDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cs-watcher-reg-')));
-    const watcherDir = path.join(workDir, 'watcher-dir');
-    const watcherExe = path.join(watcherDir, 'agy-claude-studio-watcher.exe');
-    const hostCfgFile = path.join(workDir, 'host.json');
-    const mockCdp = createMockCdpServer();
-
+  'Windows file actions marshal shell callbacks from MTA to STA',
+  { skip: process.platform !== 'win32' ? 'Windows-only C# 5 file action probe' : false },
+  () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-file-action-')));
     try {
-      fs.mkdirSync(path.join(watcherDir, 'src'), { recursive: true });
-      fs.writeFileSync(path.join(watcherDir, 'manifest.json'), JSON.stringify(createManifest(cdp.PLUGIN_VERSION), null, 2), 'utf8');
-      fs.writeFileSync(path.join(watcherDir, 'config.json'), fs.readFileSync(path.join(ROOT_DIR, 'config.example.json')));
-      for (const part of [...cdp.RUNTIME_PARTS, ...cdp.STYLE_PARTS]) {
-        fs.mkdirSync(path.dirname(path.join(watcherDir, 'src', part)), { recursive: true });
-        fs.writeFileSync(path.join(watcherDir, 'src', part), fs.readFileSync(path.join(ROOT_DIR, 'src', part)));
-      }
-
-      const csc = findCsc();
-      execFileSync(csc, [
-        '/nologo',
-        '/utf8output',
-        '/codepage:65001',
-        '/target:winexe',
-        '/optimize+',
-        `/out:${watcherExe}`,
-        '/r:System.dll',
-        '/r:System.Core.dll',
-        '/r:System.Management.dll',
-        '/r:System.Net.Http.dll',
-        path.join(ROOT_DIR, 'installer', 'common', 'MiniJson.cs'),
-        path.join(ROOT_DIR, 'installer', 'common', 'CdpClient.cs'),
-        path.join(ROOT_DIR, 'scripts', 'WindowsFileAction.cs'),
-        path.join(ROOT_DIR, 'installer', 'watcher', 'Program.cs'),
-      ], { stdio: 'inherit' });
-
-      const probe = String.raw`
-        $ErrorActionPreference = 'Stop'
-        $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($env:AGY_TEST_WATCHER))
-        Add-Type -TypeDefinition @'
+      const probe = path.join(dir, 'RevealProbe.cs');
+      const exe = path.join(dir, 'RevealProbe.exe');
+      fs.writeFileSync(probe, `
 using System;
-using System.Reflection;
 using System.Threading;
-using System.Threading.Tasks;
-public static class RevealProbe {
-    public static void Check(Assembly assembly) {
-        var method = assembly.GetType("AgyClaudeStudio.WindowsFileAction", true).GetMethod("RunInSta", BindingFlags.Static | BindingFlags.NonPublic);
-        Func<bool> probe = () => Thread.CurrentThread.GetApartmentState() == ApartmentState.STA;
-        bool ok = Task.Run(() => Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA &&
-            (bool)method.Invoke(null, new object[] { probe })).Result;
-        if (!ok) throw new InvalidOperationException("Shell callback did not run in STA");
+using AgyClaudeStudio;
+class RevealProbe {
+    [MTAThread]
+    public static int Main() {
+        if (Thread.CurrentThread.GetApartmentState() != ApartmentState.MTA) return 1;
+        return WindowsFileAction.RunInSta(delegate {
+            return Thread.CurrentThread.GetApartmentState() == ApartmentState.STA;
+        }) ? 0 : 1;
     }
-}
-'@
-        [RevealProbe]::Check($assembly)
-        $flags = [Reflection.BindingFlags]'NonPublic,Static'
-        $enabled = $assembly.GetType('AgyClaudeStudio.Watcher.Program', $true).GetMethod('HostEnabled', $flags)
-        $fixture = $env:AGY_CLAUDE_STUDIO_ANTIGRAVITY_CONFIG
-        foreach ($expected in @($true, $false)) {
-          $env:AGY_CLAUDE_STUDIO_ANTIGRAVITY_CONFIG = $fixture
-          [IO.File]::WriteAllText($fixture, (@{plugins=@{'agy-claude-studio'=@{enabled=$expected}}} | ConvertTo-Json -Depth 4))
-          if ($enabled.Invoke($null, $null) -ne $expected) { throw 'valid decision failed' }
-          [IO.File]::WriteAllText($fixture, '{')
-          if ($enabled.Invoke($null, $null) -ne $expected) { throw 'partial write changed last decision' }
-          $env:AGY_CLAUDE_STUDIO_ANTIGRAVITY_CONFIG = 'invalid"path'
-          if ($enabled.Invoke($null, $null) -ne $expected) { throw 'invalid config path changed last decision' }
-        }
-      `;
-      const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-      await runExe(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(probe, 'utf16le').toString('base64')], 15000, {
-        AGY_TEST_WATCHER: watcherExe,
-        AGY_CLAUDE_STUDIO_ANTIGRAVITY_CONFIG: path.join(workDir, 'probe-config.json'),
-      });
-
-      const port = await mockCdp.start();
-      const onceOut = path.join(workDir, 'once.json');
-      const testEnv = { AGY_CLAUDE_STUDIO_ANTIGRAVITY_CONFIG: hostCfgFile, AG_WATCH_POLL_MS: '200' };
-
-      const watcherChild = spawn(watcherExe, ['--watch', '--dir', watcherDir, '--cdp-port', String(port)], {
-        stdio: 'ignore',
-        windowsHide: true,
-        env: { ...process.env, ...testEnv },
-      });
-      try {
-        await waitFor(() => (mockCdp.getLastInjectedExpr() ? true : null), 8000, 100);
-        const injectedExpr = mockCdp.getLastInjectedExpr();
-        assert.doesNotThrow(() => new vm.Script(injectedExpr), 'C# injected JS compiles cleanly');
-        const nodeHash = cdp.buildInjectExpression().match(/"codeHash":"([^"]+)"/)[1];
-        const csHash = injectedExpr.match(/"codeHash":"([^"]+)"/)[1];
-        assert.equal(csHash, nodeHash);
-        const cssLiteral = injectedExpr.match(/^    const css = (.*);$/m)[1];
-        assert.equal(JSON.parse(cssLiteral), cdp.readCss());
-
-        await verifyNativeToggle({
-          file: hostCfgFile,
-          mock: mockCdp,
-          waitFor,
-          removeExpr: cdp.REMOVE_EXPRESSION,
-          once: async () => {
-            await runExe(watcherExe, ['--once', '--dir', watcherDir, '--cdp-port', String(port), '--out', onceOut], 10000, testEnv);
-            return JSON.parse(fs.readFileSync(onceOut, 'utf8'));
-          },
-        });
-      } finally {
-        try { watcherChild.kill(); } catch {}
-      }
+}`, 'utf8');
+      execFileSync(findCsc(), ['/nologo', '/langversion:5', '/codepage:65001', `/out:${exe}`,
+        path.join(ROOT_DIR, 'scripts', 'WindowsFileAction.cs'), probe], { stdio: 'inherit' });
+      execFileSync(exe, [], { timeout: 15000, windowsHide: true });
     } finally {
-      try { await mockCdp.close(); } catch {}
-      try { fs.rmSync(workDir, { recursive: true, force: true }); } catch {}
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   }
 );

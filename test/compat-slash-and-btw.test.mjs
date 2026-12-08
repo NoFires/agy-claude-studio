@@ -516,6 +516,8 @@ test('compactPreset config validation, sanitization, and auto-fill after /compac
   assert.equal(cdp.DEFAULT_CONFIG.compactCustomText, '');
   assert.equal(cdp.validateConfigSetting('compactPreset', 'clean'), true);
   assert.equal(cdp.validateConfigSetting('compactPreset', 'dev'), true);
+  assert.equal(cdp.validateConfigSetting('compactPreset', 'continue'), true);
+  assert.equal(cdp.validateConfigSetting('compactPreset', 'handoff'), true);
   assert.equal(cdp.validateConfigSetting('compactPreset', 'custom'), true);
   assert.equal(cdp.validateConfigSetting('compactPreset', 'invalid'), false);
   assert.equal(cdp.validateConfigSetting('compactCustomText', '保留待办'), true);
@@ -763,6 +765,19 @@ test('compactPreset config validation, sanitization, and auto-fill after /compac
     );
     assert.equal(wrap.querySelector('.ag-cs-compact-hint'), null, 'Guide hint must stay hidden once preset text is filled');
 
+    // Switch to handoff preset and verify auto-fill inserts the milestone handoff prompt
+    insertedTexts.length = 0;
+    ed.textContent = '';
+    lexNodes = [];
+    sandbox.window.__agClaudeStudio.refreshConfig({ compactPreset: 'handoff' });
+    hudCompactBtn.click();
+    await new Promise((r) => setTimeout(r, 240));
+    assert.equal(insertedTexts[0], '/compact');
+    assert.ok(
+      insertedTexts[1] && insertedTexts[1].includes('丢弃已结案任务的排查过程') && insertedTexts[1].includes('1–3 行归档结论'),
+      'Must insert handoff preset text when compactPreset is handoff'
+    );
+
     vm.runInNewContext(cdp.REMOVE_EXPRESSION, sandbox);
   } finally {
     for (const id of timers) clearTimeout(id);
@@ -770,11 +785,14 @@ test('compactPreset config validation, sanitization, and auto-fill after /compac
 });
 
 test('compactPreset continue mode and persistent /btw side-question restore & composer chip hint work end-to-end', async () => {
-  // 1. Validate compactPreset 'continue' in config & Studio HTML
+  // 1. Validate compactPreset 'continue' & 'handoff' in config & Studio HTML
   assert.equal(cdp.validateConfigSetting('compactPreset', 'continue'), true);
   assert.equal(cdp.sanitizeConfig({ compactPreset: 'continue' }).compactPreset, 'continue');
+  assert.equal(cdp.validateConfigSetting('compactPreset', 'handoff'), true);
+  assert.equal(cdp.sanitizeConfig({ compactPreset: 'handoff' }).compactPreset, 'handoff');
   const studioHtml = readStudioHtml();
-  assert.ok(studioHtml.includes("['continue', '继续工作']"), 'Studio UI includes continue compact preset');
+  assert.ok(studioHtml.includes("['continue', '断点续做']"), 'Studio UI includes continue compact preset');
+  assert.ok(studioHtml.includes("['handoff', '阶段收口']"), 'Studio UI includes handoff compact preset');
   assert.ok(studioHtml.includes('id="live-btw-block"') && studioHtml.includes('/api/side-question/open'), 'Studio UI includes persistent /btw dock block');
 
   // 2. Runtime sandbox test: /btw chip conversion + gray hint + Redux side-question listing & restore

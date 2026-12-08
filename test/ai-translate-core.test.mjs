@@ -521,9 +521,9 @@ test('customPrompt stays optional (0 extra rules when blank) and participates in
   }
 });
 
-test('extractThoughtSourceText avoids cloneNode and getThoughtSourceSnapshot caches by WeakMap + textContent', () => {
+test('extractThoughtSourceText avoids cloneNode and getThoughtSourceSnapshot invalidates its source cache on subtree changes', () => {
   const runtimeSrc = cdp.readRuntimeBundle();
-  const cacheDeclStart = runtimeSrc.indexOf('const thoughtSourceCache = new WeakMap();');
+  const cacheDeclStart = runtimeSrc.indexOf('let thoughtSourceCache = new WeakMap();');
   const cacheDeclEnd = runtimeSrc.indexOf('const THOUGHT_AUTO_STABLE_MS');
   const hashStart = runtimeSrc.indexOf('function hashThoughtText(');
   const hashEnd = runtimeSrc.indexOf('function hydrateThoughtTranslateCache(');
@@ -539,7 +539,14 @@ test('extractThoughtSourceText avoids cloneNode and getThoughtSourceSnapshot cac
     runtimeSrc.slice(extractStart, extractEnd),
     '({ extractThoughtSourceText, getThoughtSourceSnapshot, hashThoughtText })',
   ].join('\n');
-  const api = vm.runInNewContext(slice, {});
+  const pending = [];
+  const observed = new Map();
+  class MutationObserver {
+    constructor(callback) { this.callback = callback; }
+    observe(root, options) { observed.set(root, { ...options }); }
+    takeRecords() { return pending.splice(0); }
+  }
+  const api = vm.runInNewContext(slice, { MutationObserver });
 
   function makeNode(tag, children = [], textValue = null) {
     if (tag === '#text') {
@@ -553,12 +560,12 @@ test('extractThoughtSourceText avoids cloneNode and getThoughtSourceSnapshot cac
       get childElementCount() {
         return this.children.length;
       },
-      getElementsByTagName(targetTag) {
-        const want = String(targetTag || '').toUpperCase();
+      querySelectorAll(selector) {
+        const tags = new Set(selector.toUpperCase().split(','));
         const out = [];
         const walk = (n) => {
           for (const ch of n._rawChildren || n.children || []) {
-            if (ch.tagName === want) out.push(ch);
+            if (tags.has(ch.tagName)) out.push(ch);
             walk(ch);
           }
         };
@@ -576,6 +583,7 @@ test('extractThoughtSourceText avoids cloneNode and getThoughtSourceSnapshot cac
     };
     for (const c of children) {
       el.childNodes.push(c);
+      c.parentNode = el;
       if (c.nodeType === 1) el.children.push(c);
     }
     return el;
@@ -621,7 +629,8 @@ test('extractThoughtSourceText avoids cloneNode and getThoughtSourceSnapshot cac
   assert.equal(snap1.hash, api.hashThoughtText(snap1.text));
   assert.equal(childrenReads, 1);
 
-  // Cache hit: O(1) textContent + structural signature check only, zero DOM walk.
+  assert.deepEqual(observed.get(mdRoot), { subtree: true, childList: true, characterData: true });
+  // Cache hit: no source mutation and no recursive JS extraction.
   const snap2 = api.getThoughtSourceSnapshot(mdRoot);
   assert.deepEqual(snap2, snap1);
   assert.equal(childrenReads, 1, 'cached snapshot must not re-walk DOM children');
@@ -630,6 +639,7 @@ test('extractThoughtSourceText avoids cloneNode and getThoughtSourceSnapshot cac
   const pNew = makeNode('p', [txt('Appended line')]);
   mdRoot.childNodes.push(pNew);
   origChildren.push(pNew);
+  pending.push({ target: mdRoot });
   const snap3 = api.getThoughtSourceSnapshot(mdRoot);
   assert.equal(
     snap3.text,
@@ -646,9 +656,38 @@ test('extractThoughtSourceText avoids cloneNode and getThoughtSourceSnapshot cac
   pEl.childNodes = [makeNode('code', [txt('foo')])];
   pEl.children = [...pEl.childNodes];
   assert.equal(structRoot.textContent, 'foo');
+  pending.push({ target: pEl });
   const s2 = api.getThoughtSourceSnapshot(structRoot);
   assert.equal(s2.text, '`foo`');
   assert.notEqual(s2.hash, s1.hash);
+
+  // Nested siblings reorder under one wrapper. Raw text, top-level child count and
+  // totals of each tag stay identical, but the inline vs. preformatted payload changes.
+  const inline = makeNode('p', [makeNode('code', [txt('same')])]);
+  const pre = makeNode('pre', [makeNode('code', [txt('same')])]);
+  const wrap = makeNode('div', [inline, pre]);
+  const orderRoot = makeNode('div', [wrap]);
+  const before = api.getThoughtSourceSnapshot(orderRoot);
+  wrap.children.reverse();
+  wrap.childNodes.reverse();
+  assert.equal(orderRoot.textContent, 'samesame');
+  pending.push({ target: wrap });
+  const after = api.getThoughtSourceSnapshot(orderRoot);
+  assert.equal(before.text, '`same`\n\nsame');
+  assert.equal(after.text, 'same\n\n`same`');
+  assert.notEqual(after.hash, before.hash);
+
+  // Same raw "abc", same P,P sequence and count, different paragraph boundary.
+  const a = txt('a'), bc = txt('bc');
+  const boundary = makeNode('div', [makeNode('p', [a]), makeNode('p', [bc])]);
+  const first = api.getThoughtSourceSnapshot(boundary);
+  a.nodeValue = 'ab';
+  bc.nodeValue = 'c';
+  pending.push({ target: a }, { target: bc });
+  const second = api.getThoughtSourceSnapshot(boundary);
+  assert.equal(first.text, 'a\n\nbc');
+  assert.equal(second.text, 'ab\n\nc');
+  assert.notEqual(first.hash, second.hash);
 
   // Fallback non-block extraction collapses excess newlines and strips style/script.
   const fallbackRoot = makeNode('div', [
@@ -725,8 +764,10 @@ test('thoughtTranslate runtime and watcher bridge enforce thoughtTranslate switc
   assert.match(runtimeSrc, /if \(cfg\.thoughtTranslate === false && typeof teardownThoughtTranslate === 'function'\)/);
 
   const watcherSrc = fs.readFileSync(new URL('../src/watcher-core.js', import.meta.url), 'utf8');
-  assert.ok(watcherSrc.includes('const strictSource = fileAction || translateAction;'), 'translateText must use strict document origin check');
-  assert.ok(watcherSrc.includes('isThoughtTranslateAllowed'), 'watcher bridge must delegate translateText gate to hot-reloadable cdp.isThoughtTranslateAllowed');
+  const cliSrc = fs.readFileSync(new URL('../src/inject.js', import.meta.url), 'utf8');
+  for (const source of [watcherSrc, cliSrc]) {
+    assert.match(source, /msg\?\.action === 'translateText'\)\s*\{\s*await handleThoughtTranslateBinding\(session, msg, trustedSource, executionContextId\)/);
+  }
   assert.equal(cdp.isThoughtTranslateAllowed({ receivePrerelease: false, thoughtTranslate: true }), true);
   assert.equal(cdp.isThoughtTranslateAllowed({ receivePrerelease: true, thoughtTranslate: false }), false);
 
@@ -829,4 +870,356 @@ test('Studio thought-off clear-key row reacts to async AI config load/clear, use
   sandbox.aiTrState.config = { hasKey: true, hasEnvKey: true, keyMasked: 'AIzaSy••••ENV1' };
   sandbox.refreshAiTranslateCardInPlace();
   assert.equal(thoughtBody.children.length, 0);
+});
+
+test('Studio OpenAI UI bundles /api/ai-translate/models, 6-level openaiReasoningEffort, and 5-locale copy', () => {
+  const html = readStudioHtml();
+  assert.equal(html.includes('/api/ai-translate/models'), true);
+  assert.equal(html.includes('openaiReasoningEffort'), true);
+  assert.equal(html.includes('invalid_openai_reasoning_effort'), true);
+  assert.equal(html.includes('ai-tr-openai-reasoning'), true);
+  assert.equal(html.includes('ai-tr-select-soft'), true);
+  assert.equal(html.includes('ai-tr-inline-action'), true);
+  assert.equal(html.includes('ai-tr-model-list-wrap'), true);
+  assert.equal(html.includes('ai-tr-effort-note'), true);
+
+  const scriptSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, '..', 'sidecars', 'studio', 'ui', 'scripts', 'translation.js'),
+    'utf8'
+  );
+  const ctx = {
+    currentConfig: { language: 'zh-CN' },
+    AI_TR_DEFAULT_MODELS: ['gemma-4-26b-a4b-it'],
+  };
+  const api = vm.runInNewContext(scriptSrc + '\n({ getAiTrCopy, aiTrErrorText, aiTrFallbackText, OPENAI_REASONING_EFFORT_VALUES })', ctx);
+  assert.deepEqual(Array.from(api.OPENAI_REASONING_EFFORT_VALUES), ['', 'none', 'minimal', 'low', 'medium', 'high']);
+
+  const locales = ['zh-CN', 'zh-TW', 'yue', 'en', 'ja'];
+  for (const lang of locales) {
+    const copy = api.getAiTrCopy(lang);
+    assert.ok(copy.fetchModels && copy.fetchingModels && copy.refreshModels && copy.hideModels, `${lang} model actions`);
+    assert.ok(copy.modelsFilterPlaceholder && copy.modelsEmpty && copy.modelsNoMatch && copy.modelsNeedUrl, `${lang} model notes`);
+    assert.ok(typeof copy.chooseModels === 'function' && copy.chooseModels(3).includes('3'), `${lang} chooseModels`);
+    assert.ok(typeof copy.modelsTruncated === 'function' && copy.modelsTruncated(50).includes('50'), `${lang} modelsTruncated`);
+    assert.ok(typeof copy.modelsFetchErr === 'function' && copy.modelsFetchErr('HTTP 404').includes('404'), `${lang} modelsFetchErr`);
+    assert.ok(copy.reasoningEffortLabel && copy.reasoningEffortNote && copy.invalidReasoningEffort, `${lang} reasoning copy`);
+    assert.ok(typeof copy.reasoningEffortToast === 'function' && copy.reasoningEffortToast('low').includes('low'), `${lang} reasoning toast`);
+    for (const code of ['fetch_unavailable', 'invalid_translate_config', 'empty_response', 'invalid_openai_reasoning_effort']) {
+      const mapped = api.aiTrErrorText(code, copy);
+      assert.ok(mapped && mapped !== code, `${lang} must localize error code ${code}`);
+    }
+    for (const reason of ['reasoning_effort:none->minimal', 'reasoning_effort_omitted']) {
+      const mapped = api.aiTrFallbackText(reason, copy);
+      assert.ok(mapped && !mapped.includes('reasoning_effort'), `${lang} must localize fallback reason ${reason}`);
+    }
+    assert.deepEqual(
+      Array.from(copy.reasoningEffortOptions, ([v]) => v),
+      ['', 'none', 'minimal', 'low', 'medium', 'high'],
+      `${lang} must define all 6 reasoning effort options`
+    );
+    assert.ok(copy.reasoningEffortOptions.every(([, lbl]) => typeof lbl === 'string' && lbl.length > 0), `${lang} option labels`);
+  }
+  assert.notEqual(api.getAiTrCopy('zh-TW').reasoningEffortNote, api.getAiTrCopy('yue').reasoningEffortNote, 'zh-TW and yue copy should be distinct');
+});
+
+test('Studio OpenAI UI supports fetching/filtering/picking models, keyboard focus, credential invalidation, and safe connected/disconnected redraws', async () => {
+  const scriptSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, '..', 'sidecars', 'studio', 'ui', 'scripts', 'translation.js'),
+    'utf8'
+  );
+
+  let focusedEl = null;
+  const setSubtreeConnected = (node, connected) => {
+    if (!node || typeof node !== 'object') return;
+    node.isConnected = connected;
+    if (Array.isArray(node.children)) {
+      for (const ch of node.children) setSubtreeConnected(ch, connected);
+    }
+  };
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const handlers = new Map();
+    const el = {
+      tag,
+      id: '',
+      type: '',
+      value: '',
+      title: '',
+      className: '',
+      textContent: '',
+      innerHTML: '',
+      hidden: false,
+      disabled: false,
+      selected: false,
+      checked: false,
+      isConnected: false,
+      parentElement: null,
+      children: [],
+      style: {},
+      classList: { add() {}, toggle() {} },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      append(...nodes) { for (const n of nodes) this.appendChild(n); },
+      appendChild(n) {
+        n.parentElement = this;
+        this.children.push(n);
+        setSubtreeConnected(n, this.isConnected);
+        return n;
+      },
+      replaceChild(next, old) {
+        const idx = this.children.indexOf(old);
+        if (idx >= 0) {
+          old.parentElement = null;
+          setSubtreeConnected(old, false);
+          next.parentElement = this;
+          this.children[idx] = next;
+          setSubtreeConnected(next, this.isConnected);
+        }
+        return old;
+      },
+      removeChild(old) {
+        const idx = this.children.indexOf(old);
+        if (idx >= 0) {
+          old.parentElement = null;
+          setSubtreeConnected(old, false);
+          this.children.splice(idx, 1);
+        }
+        return old;
+      },
+      addEventListener(type, fn) { handlers.set(type, fn); },
+      fire(type, ev = {}) { handlers.get(type)?.({ preventDefault() {}, stopPropagation() {}, ...ev }); },
+      focus() { focusedEl = this; },
+      querySelector() { return null; },
+    };
+    return el;
+  };
+
+  const root = makeEl('div');
+  root.isConnected = true;
+  const toasts = [];
+  const apiCalls = [];
+  let pendingModelResolver = null;
+  let nextModelsHandler = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, models: ['gpt-4.1-mini', 'o4-mini', 'deepseek-chat'], truncated: false }) });
+
+  const vmCtx = {
+    currentConfig: { language: 'zh-CN' },
+    getT: () => ({ readFailed: 'Read failed', loading: 'Loading' }),
+    AI_TR_DEFAULT_MODELS: ['gemma-4-26b-a4b-it'],
+    document: {
+      createElement: makeEl,
+      querySelector: (sel) => (sel === '#sections .ai-tr-card' ? root.children[0] : null),
+    },
+    showToast: (msg) => toasts.push(msg),
+    apiFetch: async (url, options) => {
+      const payload = JSON.parse(options.body);
+      apiCalls.push({ url, payload });
+      if (url === '/api/ai-translate/models') {
+        if (pendingModelResolver === 'hold') {
+          return await new Promise((resolve) => { pendingModelResolver = resolve; });
+        }
+        return await nextModelsHandler(payload);
+      }
+      if (url === '/api/ai-translate/save') {
+        const nextCfg = {
+          ...api.state.savedConfig,
+          provider: payload.provider || api.state.config.provider,
+          openaiBaseUrl: payload.openaiBaseUrl ?? api.state.savedConfig.openaiBaseUrl,
+          openaiModel: payload.openaiModel ?? api.state.savedConfig.openaiModel,
+          openaiReasoningEffort: payload.openaiReasoningEffort ?? api.state.savedConfig.openaiReasoningEffort,
+          openaiKeyMasked: payload.clearKey ? '' : (payload.openaiApiKey ? 'sk-••••9999' : (api.state.savedConfig.openaiKeyMasked || '')),
+          hasKey: payload.clearKey ? false : Boolean(payload.openaiApiKey || api.state.savedConfig.openaiKeyMasked),
+        };
+        return { ok: true, status: 200, json: async () => ({ ok: true, config: nextCfg }) };
+      }
+      if (url === '/api/ai-translate/test') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            provider: 'openai-compatible',
+            modelUsed: payload.openaiModel || 'o4-mini',
+            latencyMs: 42,
+            sampleOriginal: 'Hello',
+            sampleTranslated: '你好',
+            fallbackReason: 'reasoning_effort_omitted',
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  };
+
+  const api = vm.runInNewContext(
+    scriptSrc + '\n({ buildAiTranslateCard, refreshAiTranslateCardInPlace, saveAiTranslateConfig, testAiTranslateConfig, buildAiTrPayload, aiTrErrorText, aiTrFallbackText, getAiTrCopy, state: aiTrState })',
+    vmCtx
+  );
+
+  api.state.loaded = true;
+  api.state.savedConfig = { provider: 'ai-studio', openaiBaseUrl: 'http://127.0.0.1:8000/v1', openaiModel: 'gpt-4.1-mini', openaiReasoningEffort: '', openaiKeyMasked: 'sk-••••1111' };
+  api.state.config = {
+    ...api.state.config,
+    provider: 'ai-studio',
+    openaiBaseUrl: 'http://127.0.0.1:8000/v1',
+    openaiModel: 'gpt-4.1-mini',
+    openaiReasoningEffort: '',
+  };
+
+  // Mount initial ai-studio card, then toggle ai-studio <-> openai-compatible with real isConnected tracking (no stack overflow!)
+  root.appendChild(api.buildAiTranslateCard());
+  const walk = (n) => [n, ...n.children.flatMap(walk)];
+  const byId = (id) => walk(root).find((n) => n.id === id);
+  const chooseProvider = (id) => {
+    const radio = walk(root).find((n) => n.type === 'radio' && n.value === id);
+    assert.ok(radio, `radio ${id} must exist`);
+    radio.checked = true;
+    radio.fire('change');
+  };
+
+  chooseProvider('openai-compatible');
+  assert.equal(byId('ai-tr-fetch-models').isConnected, true);
+  assert.equal(byId('ai-tr-fetch-models').textContent, api.getAiTrCopy('zh-CN').fetchModels, 'initial unmounted build must still initialize fetch button');
+  chooseProvider('ai-studio');
+  assert.equal('openaiReasoningEffort' in api.buildAiTrPayload(), false);
+  chooseProvider('openai-compatible');
+  assert.equal(api.buildAiTrPayload().openaiReasoningEffort, '');
+
+  // 2. Reasoning effort select: all 6 options, default hides note, selecting concrete level shows note + toast
+  const effortSel = byId('ai-tr-openai-reasoning');
+  const effortNote = byId('ai-tr-openai-reasoning-note');
+  assert.ok(effortSel && effortNote);
+  assert.deepEqual(effortSel.children.map((o) => o.value), ['', 'none', 'minimal', 'low', 'medium', 'high']);
+  assert.equal(effortNote.hidden, true);
+  assert.equal(toasts.length, 0);
+
+  effortSel.value = 'low';
+  effortSel.fire('change');
+  assert.equal(api.state.config.openaiReasoningEffort, 'low');
+  assert.equal(api.buildAiTrPayload().openaiReasoningEffort, 'low');
+  assert.equal(effortNote.hidden, false);
+  assert.equal(toasts.length, 1);
+  assert.ok(toasts[0].includes('low'));
+
+  // Switching back to default hides inline note and does NOT fire a toast
+  effortSel.value = '';
+  effortSel.fire('change');
+  assert.equal(api.state.config.openaiReasoningEffort, '');
+  assert.equal(effortNote.hidden, true);
+  assert.equal(toasts.length, 1);
+
+  // 3. Fetch models succeeds -> opens list, focuses modelFilter, supports keyboard navigation, aria-label, title & selection
+  api.state.apiKeyInput = 'sk-temp-123';
+  const fetchBtn = byId('ai-tr-fetch-models');
+  const listWrap = byId('ai-tr-model-list-wrap');
+  const modelFilter = byId('ai-tr-model-filter');
+  const modelInput = byId('ai-tr-custom-model');
+  assert.equal(listWrap.hidden, true);
+  assert.equal(modelFilter.getAttribute('aria-label'), api.getAiTrCopy('zh-CN').modelsFilterPlaceholder);
+
+  fetchBtn.fire('click');
+  await new Promise(setImmediate);
+  assert.equal(apiCalls.at(-1).url, '/api/ai-translate/models');
+  assert.deepEqual(apiCalls.at(-1).payload, { openaiBaseUrl: 'http://127.0.0.1:8000/v1', openaiApiKey: 'sk-temp-123' });
+  assert.equal(listWrap.hidden, false);
+  assert.equal(focusedEl, modelFilter, 'first successful fetch must focus filter input');
+  assert.equal(api.state.openaiModels.length, 3);
+
+  const listEl = listWrap.children[1];
+  assert.equal(listEl.children[1].title, 'o4-mini', 'option button must expose full model id in title');
+  // ArrowDown from filter -> option 0 -> option 1 -> ArrowUp back to option 0 -> ArrowUp back to filter
+  modelFilter.fire('keydown', { key: 'ArrowDown' });
+  assert.equal(focusedEl, listEl.children[0]);
+  listEl.children[0].fire('keydown', { key: 'ArrowDown' });
+  assert.equal(focusedEl, listEl.children[1]);
+  listEl.children[1].fire('keydown', { key: 'ArrowUp' });
+  assert.equal(focusedEl, listEl.children[0]);
+  listEl.children[0].fire('keydown', { key: 'ArrowUp' });
+  assert.equal(focusedEl, modelFilter);
+
+  // Escape inside list closes and returns focus to fetchBtn
+  listWrap.fire('keydown', { key: 'Escape' });
+  assert.equal(listWrap.hidden, true);
+  assert.equal(focusedEl, fetchBtn);
+
+  // Reopen via cached toggle, filter, and click option -> fills input, closes list, restores focus to modelInput
+  fetchBtn.fire('click');
+  assert.equal(listWrap.hidden, false);
+  modelFilter.value = 'o4';
+  modelFilter.fire('input');
+  assert.equal(listEl.children.length, 1);
+  assert.equal(listEl.children[0].children[0].textContent, 'o4-mini');
+
+  listEl.children[0].fire('click');
+  assert.equal(api.state.config.openaiModel, 'o4-mini');
+  assert.equal(modelInput.value, 'o4-mini');
+  assert.equal(listWrap.hidden, true);
+  assert.equal(focusedEl, modelInput);
+  assert.equal(api.state.dirty, true);
+
+  // 4. Test & Save redraws work safely with real isConnected tracking; fallbackReason is localized; Save with new key clears cached models
+  await api.testAiTranslateConfig();
+  const testMeta = walk(root).find((n) => n.className === 'ai-tr-test-meta');
+  assert.ok(testMeta && testMeta.textContent.includes(api.getAiTrCopy('zh-CN').fallbackReasoningOmitted));
+  assert.equal(testMeta.textContent.includes('reasoning_effort_omitted'), false);
+
+  await api.saveAiTranslateConfig({ clearKey: false });
+  assert.deepEqual(Array.from(api.state.openaiModels), [], 'saving a new key must invalidate old model list cache');
+
+  // 5. Malformed JSON / SyntaxError response normalizes to invalid_response without leaking raw SyntaxError text
+  nextModelsHandler = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => { throw new SyntaxError('Unexpected token < in JSON at position 0'); },
+  });
+  byId('ai-tr-fetch-models').fire('click');
+  await new Promise(setImmediate);
+  assert.equal(api.state.openaiModelsError, 'invalid_response');
+  assert.equal(byId('ai-tr-models-note').textContent.includes('Unexpected token'), false);
+
+  // 6. Error response (http_404) shows gentle inline note without disabling manual model input
+  nextModelsHandler = async () => ({ ok: false, status: 404, json: async () => ({ ok: false, error: 'http_404', models: [] }) });
+  byId('ai-tr-fetch-models').fire('click');
+  await new Promise(setImmediate);
+  assert.equal(byId('ai-tr-models-note').hidden, false);
+  assert.match(byId('ai-tr-models-note').textContent, /404/);
+  assert.equal(byId('ai-tr-custom-model').disabled, false);
+
+  // 7. Editing key during in-flight fetch invalidates cache & discards stale delayed response
+  pendingModelResolver = 'hold';
+  byId('ai-tr-fetch-models').fire('click');
+  assert.equal(api.state.fetchingModels, true);
+  assert.equal(walk(root).find((n) => n.tag === 'fieldset').disabled, false, 'fetching models must not lock the form');
+  const keyInput = byId('ai-tr-api-key');
+  keyInput.value = 'sk-different-key';
+  keyInput.fire('input');
+  assert.equal(api.state.fetchingModels, false);
+  pendingModelResolver({ ok: true, status: 200, json: async () => ({ ok: true, models: ['stale-key-model'] }) });
+  await new Promise(setImmediate);
+  assert.deepEqual(Array.from(api.state.openaiModels), []);
+  assert.equal(api.state.openaiModelsOpen, false);
+
+  // 8. Clicking Clear Key during in-flight fetch invalidates cache & discards stale delayed response
+  pendingModelResolver = 'hold';
+  byId('ai-tr-fetch-models').fire('click');
+  assert.equal(api.state.fetchingModels, true);
+  const clearPromise = api.saveAiTranslateConfig({ clearKey: true });
+  pendingModelResolver({ ok: true, status: 200, json: async () => ({ ok: true, models: ['stale-clear-model'] }) });
+  await clearPromise;
+  await new Promise(setImmediate);
+  assert.deepEqual(Array.from(api.state.openaiModels), []);
+  assert.equal(api.state.openaiModelsOpen, false);
+
+  // 9. Editing openaiBaseUrl during in-flight fetch resets cache & discards stale delayed response
+  pendingModelResolver = 'hold';
+  const seqBefore = api.state.fetchModelsSeq;
+  byId('ai-tr-fetch-models').fire('click');
+  const urlInput = byId('ai-tr-endpoint');
+  urlInput.value = 'http://127.0.0.1:9001/v1';
+  urlInput.fire('input');
+  assert.ok(api.state.fetchModelsSeq > seqBefore + 1);
+  assert.equal(api.state.fetchingModels, false);
+  pendingModelResolver({ ok: true, status: 200, json: async () => ({ ok: true, models: ['stale-url-model'] }) });
+  await new Promise(setImmediate);
+  assert.deepEqual(Array.from(api.state.openaiModels), []);
+  assert.equal(api.state.openaiModelsOpen, false);
 });

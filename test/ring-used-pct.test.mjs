@@ -526,7 +526,7 @@ test('ui-runtime renders ringMode (context/context-used/quota/quota-used), hudTo
     });
     await new Promise((r) => setTimeout(r, 90));
 
-    assert.equal(htmlEl.getAttribute('data-ag-cs-native-ctx-ring'), 'hide');
+    assert.equal(htmlEl.getAttribute('data-ag-cs-native-ctx-ring'), 'show');
     assert.equal(ringBtn.getAttribute('data-ring-mode'), 'context');
     assert.equal(ringBtn.getAttribute('data-ring-display'), 'remaining');
     assert.equal(ringBtn.querySelector('span')?.textContent, '93%');
@@ -553,7 +553,7 @@ test('ui-runtime renders ringMode (context/context-used/quota/quota-used), hudTo
     });
     await new Promise((r) => setTimeout(r, 90));
 
-    assert.equal(htmlEl.getAttribute('data-ag-cs-native-ctx-ring'), 'hide');
+    assert.equal(htmlEl.getAttribute('data-ag-cs-native-ctx-ring'), 'show');
     assert.equal(ringBtn.getAttribute('data-ring-mode'), 'context');
     assert.equal(ringBtn.getAttribute('data-ring-display'), 'used');
     assert.equal(ringBtn.querySelector('span')?.textContent, '7%');
@@ -656,8 +656,8 @@ test('Studio settings UI exposes 5-option ringMode, host path hint for nativeCon
   assert.equal(api.isRowDimmed('ringMode', { usageStatsEnabled: true, inlineStats: false }), true);
   assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: true, ringMode: 'quota' }), false);
   assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: true, ringMode: 'quota-used' }), false);
-  assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: true, ringMode: 'context' }), true);
-  assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: true, ringMode: 'context-used' }), true);
+  assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: true, ringMode: 'context' }), false);
+  assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: true, ringMode: 'context-used' }), false);
   assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: true, ringMode: 'off' }), true);
   assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: true, inlineStats: false, ringMode: 'quota' }), true);
   assert.equal(api.isRowDimmed('nativeContextRing', { usageStatsEnabled: false, inlineStats: true, ringMode: 'quota' }), true);

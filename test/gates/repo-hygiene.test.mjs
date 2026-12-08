@@ -115,15 +115,20 @@ test('tracked top-level tests use domain names and keep support files in helpers
   assert.equal(validateTrackedTestEntries(['test/Thumbs.db']).length, 1);
 });
 
-test('package, plugin, runtime and both installer fallbacks agree on the version', () => {
+test('package, plugin and runtime agree on the release version', () => {
   const version = JSON.parse(read('package.json')).version;
   assert.ok(typeof version === 'string' && version.length > 0);
   assert.equal(JSON.parse(read('plugin.json')).version, version, 'plugin.json');
   assert.equal(cdp.PLUGIN_VERSION, version, 'src/cdp.js');
-  const client = read('installer/common/CdpClient.cs');
-  const setup = read('installer/setup/Program.cs');
-  assert.equal(client.match(/m\.Version\s*=\s*GetString\(\s*raw\s*,\s*"version"\s*,\s*"([^"]+)"\s*\)/)?.[1], version, 'CdpClient.cs');
-  assert.equal(setup.match(/const\s+string\s+FallbackVersion\s*=\s*"([^"]+)"/)?.[1], version, 'Program.cs');
+
+  // The offline shell can use a neutral fallback, but must never need a release bump.
+  // Match whole version strings, not IP addresses or historical migration messages.
+  for (const file of ['installer/common/CdpClient.cs', 'installer/setup/Program.cs']) {
+    const src = read(file);
+    assert.doesNotMatch(src, /\bv?2\.4\.\d+\b/, file + ' contains a frozen release number');
+    assert.doesNotMatch(src, /"v?(?!0\.0\.0")\d+\.\d+\.\d+(?:[-+][\w.+-]+)?"/,
+      file + ' must read its release version from the payload');
+  }
 });
 
 test('relative README links and images resolve inside the repository', () => {
@@ -168,6 +173,33 @@ test('zero-build bundle manifests contain distinct files and CSS avoids broad se
   assert.equal(css.match(broadHas)?.[0], undefined, 'Document-wide :has() selector');
   assert.doesNotMatch(css, /:has\(\s*\[\s*role\s*[*^$~|]?=/i);
   assert.doesNotMatch(css, /(?:^|[\s{},>+~])\*\s*(?:,[^{]*)?\{[^{}]*\bscrollbar-width\s*:/im);
+});
+
+test('renderer styles leave assistant Markdown lists and prose in host flow', () => {
+  // Check flat declaration blocks in each shipped module (including nested @media).
+  // These are source guardrails, not a substitute for measuring a live host list.
+  const prose = /\[data-testid\s*=\s*["'](?:planner-response-text|agent-response)["']\]|\.(?:prose|markdown-body|select-text)(?![\w-])/i;
+  const list = /(?:^|[\s>+~(,])(?:ol|ul|li)(?![\w-])|::marker\b/i;
+  const changesFlow = /(?:^|;)\s*(?:content-visibility|contain(?:-intrinsic-size)?|will-change|transform|translate|rotate|scale|(?:-webkit-)?backdrop-filter|position|display|line-height|counter-(?:reset|set|increment)|list-style(?:-\w+)?)\s*:/i;
+  function violations(css) {
+    const found = [];
+    for (const [, selectors, declarations] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!changesFlow.test(declarations)) continue;
+      for (const selector of selectors.split(',')) {
+        // Script-output lists are rendered by Studio, not host Markdown.
+        if (selector.includes('.ag-cs-script-md-list')) continue;
+        if (prose.test(selector) || list.test(selector)) found.push(selector.trim());
+      }
+    }
+    return found;
+  }
+
+  for (const part of cdp.STYLE_PARTS) {
+    assert.deepEqual(violations(read('src/' + part)), [], part);
+  }
+  assert.equal(violations('@media (min-width:1px) { [data-testid="agent-response"] .select-text {contain: paint} }').length, 1);
+  assert.equal(violations('.ag-cs-script-md-list li, li > p {display: inline}').length, 1);
+  assert.equal(violations('ol::marker {color: red}').length, 0);
 });
 
 test('docs/ARCHITECTURE.md maps all modular files and contains no stale repository paths', () => {

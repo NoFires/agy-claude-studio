@@ -2,7 +2,7 @@
 
 > [简体中文](#常见问题) · [English](#faq) · [返回中文 README](../README.zh-CN.md) · [Back to English README](../README.md)
 
-遇到异常时，最快捷的方式是在 Antigravity 对话框中直接输入「**帮我诊断 Claude Studio**」（触发内置 `studio-doctor` 技能自动排查 CDP 端口、权限、代理与进程状态）。
+在 Antigravity 对话里输入 `@Claude Studio`（`@[plugin:agy-claude-studio]`）再说「帮我检查更新超时」或你遇到的问题。也可以直接点开 [Claude Studio](sidecar://agy-claude-studio/studio/) 控制室看设置和当前状态。
 
 ---
 
@@ -24,20 +24,11 @@ Claude Studio 默认常驻在窗口最右侧的**独立第三栏**（`pinRightPa
 - **停用或卸载**：点击右侧面板的「还原原生」，或在 Antigravity **Customizations → Plugins** 禁用 `Claude Studio`，或运行 `npm run remove`。全程未修改任何宿主安装文件。
 
 ### 5. Windows 非 TUN / 进程级代理环境下，检查更新超时或控制室白屏？
-如果你在 Windows 下未开启系统全局代理或 TUN 模式，而是通过本地代理脚本为 Antigravity 注入进程级环境变量：
+不开 TUN 时，优先在 Windows「编辑账户的环境变量」设置**用户变量**，不必另外改快捷方式：
 
-1. **快捷方式透传**：将桌面或开始菜单中的 `Antigravity (Claude Studio).lnk` 指向你的代理启动脚本（需支持 `%*` 参数透传），并在参数中保留 `--remote-debugging-port=0`。
-2. **推荐环境变量**（以本地端口 `127.0.0.1:7890` 为例）：
-   ```bat
-   set HTTP_PROXY=http://127.0.0.1:7890
-   set HTTPS_PROXY=http://127.0.0.1:7890
-   set NODE_USE_ENV_PROXY=1
-   set NO_PROXY=localhost,127.0.0.1,::1
-   ```
-   - `NODE_USE_ENV_PROXY=1`：让 Node.js 22+ 原生 `fetch` 自动走代理，保证检查更新、元素周期表同步与按需语言包下载正常联网。
-   - `NO_PROXY=localhost,127.0.0.1,::1`：保证本地 CDP 端口、Sidecar 控制室与 `language_server` 回环通信直连不白屏。
-   - 如使用 SOCKS5 代理，可按需附加 `ALL_PROXY`。
-3. **面板重启自动透传**：从 Claude Studio 控制室触发重启时，插件会自动提取上述代理变量并透传给重启后的 `Antigravity.exe` 进程，随后清理临时启动脚本；直连或 TUN 模式用户不受影响。
+1. 把 `HTTP_PROXY`、`HTTPS_PROXY` 设为代理实际地址，例如 `http://127.0.0.1:7890`。
+2. 支持环境代理的 Node 版本可设 `NODE_USE_ENV_PROXY=1`；把 `localhost,127.0.0.1,::1` 加入原有 `NO_PROXY`，确保本机控制室、CDP 和语言服务保持直连。
+3. 完全退出 Antigravity（包括托盘）再打开。如果你已在用启动脚本，可继续透传原有参数；不要自行附加 `--proxy-server`。仍白屏时，先核对本机直连，再排查外部代理。
 
 ### 6. 第三方插件界面被误翻译了怎么办？
 在对话框中对 Gemini 说「**把 XX 加入翻译保护名单**」（唤起内置 `studio-translation-protect` 技能），或手动将目标 CSS 选择器写入 `config.json` 的 `i18nIgnoreSelectors`。
@@ -59,11 +50,6 @@ That right-click menu is rendered by Electron via native OS APIs (Win32 / NSMenu
 Toggle off all features in **Claude Studio → Settings** for instant dormancy, click **Restore Stock UI** in the Studio panel, disable `Claude Studio` under **Customizations → Plugins**, or run `npm run remove`. Host installation files are never modified.
 
 ### 5. Windows non-TUN / process-level proxy setup?
-If you launch Antigravity through a proxy wrapper script instead of TUN/system proxy, forward `%*` with `--remote-debugging-port=0` and set:
-```bat
-set HTTP_PROXY=http://127.0.0.1:7890
-set HTTPS_PROXY=http://127.0.0.1:7890
-set NODE_USE_ENV_PROXY=1
-set NO_PROXY=localhost,127.0.0.1,::1
-```
-`NODE_USE_ENV_PROXY=1` enables proxying for Node 22+ `fetch` (updates, locale packs, AI Studio sync), while `NO_PROXY` keeps loopback CDP and the Studio sidecar direct. Relaunching from the Studio panel preserves these proxy variables automatically.
+Prefer adding your proxy values to **Windows user environment variables**. Set `HTTP_PROXY` and `HTTPS_PROXY` to the actual address, for example `http://127.0.0.1:7890`. If your Node version supports environment proxying, set `NODE_USE_ENV_PROXY=1`. Add `localhost,127.0.0.1,::1` to existing `NO_PROXY` entries to keep local traffic direct. Quit Antigravity completely and reopen it. Keep existing wrapper arguments if you already use one; do not add `--proxy-server`.
+
+In Antigravity chat, type `@Claude Studio` (`@[plugin:agy-claude-studio]`) and describe the problem, or open the [Claude Studio](sidecar://agy-claude-studio/studio/) control room directly.

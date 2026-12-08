@@ -1736,7 +1736,7 @@ test('watcher __agClaudeStudioSetting binding rejects sub-frame, non-default, an
           const msg = JSON.parse(payload.toString('utf8'));
           let result = {};
           if (msg.method === 'Page.getFrameTree') {
-            result = { frameTree: { frame: { id: 'main-frame', url: 'https://127.0.0.1:9999/' } } };
+            result = { frameTree: { frame: { id: 'main-frame', loaderId: 'fixture-loader', url: 'https://127.0.0.1:9999/' } } };
           } else if (msg.method === 'Page.addScriptToEvaluateOnNewDocument') {
             result = { identifier: 's1' };
           } else if (msg.method === 'Runtime.evaluate') {
@@ -1781,7 +1781,7 @@ test('watcher __agClaudeStudioSetting binding rejects sub-frame, non-default, an
     // Register execution contexts: 1=top-level default, 2=sub-iframe default, 3=non-default world
     wsSocket.write(encodeWs(JSON.stringify({
       method: 'Runtime.executionContextCreated',
-      params: { context: { id: 1, auxData: { isDefault: true, frameId: 'main-frame' } } },
+      params: { context: { id: 1, uniqueId: 'fixture-main-world', auxData: { isDefault: true, frameId: 'main-frame' } } },
     })));
     wsSocket.write(encodeWs(JSON.stringify({
       method: 'Runtime.executionContextCreated',

@@ -244,6 +244,7 @@ function createMiniDom() {
       get firstElementChild() {
         return this.children[0] || null;
       },
+      get lastElementChild() { return this.children.at(-1) || null; },
       get nextElementSibling() {
         if (!this.parentElement) return null;
         const idx = this.parentElement.children.indexOf(this);
@@ -278,6 +279,7 @@ function createMiniDom() {
         getPropertyValue: () => '',
       },
       isConnected: true,
+      getAttributeNames: () => [...attrMap.keys()],
       getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
       setAttribute: (k, v) => attrMap.set(k, String(v)),
       removeAttribute: (k) => attrMap.delete(k),
@@ -721,4 +723,373 @@ test('runtime edge cases: wfBtn reuse, Layout 1 nested plan-chip, tool-group ins
   } finally {
     dom.cleanup();
   }
+});
+
+test('merged Fiber segments take precedence once, in order; malformed sections and React children are not traversed', () => {
+  const progress = makePlannerStep({ response: 'About to read' });
+  const read = makeGenericStep('read_file');
+  const one = Object.freeze({ steps: Object.freeze([progress]) });
+  const two = Object.freeze({ steps: Object.freeze([read]) });
+  const props = Object.freeze({
+    segment: one, segments: Object.freeze([null, one, {}, { steps: 'not steps' }, two]),
+    get children() { throw new Error('React children must not be read'); },
+  });
+  const flat = core.getSegmentSteps(props);
+  assert.deepEqual(flat, [progress, read]);
+  assert.deepEqual(core.summarizeWorkedForSteps(flat), { progress: 1, tools: 1, thoughts: 0 });
+  assert.equal(core.getSegmentSteps({ segment: one }), one.steps);
+  assert.equal(core.getSegmentSteps({ segments: [null], segment: one }), one.steps);
+  assert.deepEqual(core.getSegmentSteps({ segments: [] }), []);
+  assert.equal(core.getSegmentSteps({ steps: [read], children: { props: { segment: two } } }), null);
+  assert.equal(core.getSegmentSteps({ segments: [null, 1, {}] }), null);
+});
+
+test('group summaries count visible actions (not distinct files) in five locales', () => {
+  const counts = core.summarizeToolGroupSteps([
+    makeGenericStep('read_file'), makeGenericStep('grep_search'),
+    makeGenericStep('run_command'), { step: { case: 'writeToFile' } },
+    makeGenericStep('unknown'), makeGenericStep('update_steps'), makeGenericStep('edit_file', { hidden: true }),
+    makePlannerStep({ response: 'done' }), { step: { case: 'contextSummary' } }, null, {},
+  ]);
+  assert.deepEqual(counts, { lookups: 2, commands: 1, edits: 1, other: 1 });
+  for (const [lang, expected] of Object.entries({
+    'zh-CN': '· 2 次查阅 · 1 条命令 · 1 次编辑 · 1 项其他操作',
+    'zh-TW': '· 2 次查閱 · 1 道指令 · 1 次編輯 · 1 項其他操作',
+    yue: '· 2 次查閱 · 1 條指令 · 1 次修改 · 1 項其他操作',
+    en: '· 2 lookups · 1 command · 1 edit · 1 other action',
+    ja: '· 参照 2件 · コマンド 1件 · 編集 1件 · その他 1件',
+  })) assert.equal(core.formatToolGroupSummary(counts, lang), expected);
+  assert.equal(core.formatToolGroupSummary({ commands: -1, edits: NaN, other: 0 }, 'en'), '');
+  assert.equal(core.formatToolGroupSummary(core.summarizeToolGroupSteps(null), 'ja'), '');
+});
+
+// Exercise only this synchronous renderer domain so host changes and stale-marker
+// removal can be checked between consecutive passes, without other plugins or timers.
+function streamFixture() {
+  const dom = createMiniDom();
+  const cfg = { stepTimelineStyle: 'card', workedForSummary: true, language: 'en' };
+  const runtime = { cfg, streamStepsCore: core, getLang: () => cfg.language,
+    isOwnPluginNode: el => Boolean(el.closest('.ag-cs-thought-tr-bar, .ag-cs-fork-btn')) };
+  const factory = require('../src/runtime/stream-steps.js');
+  const api = vm.runInNewContext('(' + factory.toString() + ')(runtime)', { runtime, document: dom.sandbox.document });
+  const tag = (tagName, attrs = {}, text = '', className = '') => dom.makeEl(tagName, { attrs, text, className });
+  dom.docEl.setAttribute('data-ag-cs-style', '1');
+  return { ...dom, cfg, tag, sync() { api.syncStreamStepVisuals(); api.syncWorkedForSummaries(); } };
+}
+
+test('timeline uses owned header candidates and immediate panel slots, not controls in replies or nested steps', () => {
+  const { tag, body, sync } = streamFixture();
+  const build = (...children) => {
+    const step = tag('div', { 'data-step-index': '1' });
+    body.appendChild(step);
+    step.append(...children);
+    return step;
+  };
+  const plugin = tag('button', {}, 'Ran plugin', 'ag-cs-fork-btn');
+  const fallback = tag('button', { 'aria-expanded': 'true' }, 'Ran a test');
+  const translation = tag('div', {}, '', 'ag-cs-thought-tr-bar');
+  const detail = tag('div', {}, 'test output');
+  build(plugin, fallback, translation, detail);
+  const role = tag('div', { role: 'button' }, 'Edited notes');
+  const layout = tag('div'); layout.appendChild(role); build(layout);
+  const secondary = tag('button', {}, 'Read secondary');
+  const preferred = tag('div', {}, 'Edited notes', 'group flex items-center');
+  build(secondary, preferred);
+  const nested = build(tag('button', {}, 'Ran nested'));
+  nested.remove();
+  const outerHeader = tag('button', {}, 'Read outer');
+  build(nested, outerHeader);
+
+  const shell = tag('div', { 'data-testid': 'agent-response' });
+  const realHeader = tag('button', {}, 'Edited inside a message');
+  body.appendChild(shell);
+  shell.appendChild(build(realHeader));
+
+  const unsafe = [];
+  for (const [attrs, className] of [
+    [{ 'data-testid': 'planner-response-text' }, ''],
+    [{ 'data-testid': 'agent-response' }, ''],
+    [{}, 'select-text md-divider-spacing'],
+  ]) {
+    const think = tag('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' });
+    const answer = tag('div', attrs, 'Actual answer', className);
+    const wrapper = tag('div'); wrapper.appendChild(answer);
+    build(think, wrapper);
+    const readMore = tag('button', { 'aria-expanded': 'true' }, 'Read more', className || 'group flex items-center');
+    const response = tag('div', attrs, 'Answer', className);
+    const readMoreBody = tag('div');
+    build(response, readMore, readMoreBody);
+    unsafe.push(wrapper, answer, readMore, readMoreBody);
+  }
+  const unrelated = tag('div', {}, '', 'overflow-y-auto');
+  const trigger = tag('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' });
+  build(trigger, tag('button', {}, 'Another control'), unrelated);
+  sync();
+  assert.equal(fallback.getAttribute('data-ag-cs-step-icon'), 'terminal');
+  assert.equal(detail.getAttribute('data-ag-cs-step-body'), 'tool-detail');
+  assert.equal(role.getAttribute('data-ag-cs-step-icon'), 'edit');
+  assert.equal(realHeader.getAttribute('data-ag-cs-step-icon'), 'edit', 'agent-response can wrap real tool steps');
+  assert.equal(preferred.getAttribute('data-ag-cs-step-icon'), 'edit');
+  assert.equal(outerHeader.getAttribute('data-ag-cs-step-icon'), 'file');
+  assert.equal(nested.firstElementChild.getAttribute('data-ag-cs-step-icon'), 'terminal');
+  for (const el of [secondary, plugin, translation, unrelated, ...unsafe]) {
+    assert.equal(el.hasAttribute('data-ag-cs-step-icon') || el.hasAttribute('data-ag-cs-step-body'), false);
+  }
+  fallback.setAttribute('aria-expanded', 'false');
+  sync();
+  assert.equal(detail.hasAttribute('data-ag-cs-step-body'), false);
+});
+
+test('merged card and group summaries are local, child-free, live, and clear on collapse, disable and orphan teardown', () => {
+  const dom = streamFixture();
+  const { tag, body, cfg, sync } = dom;
+  const card = tag('div'), row = tag('div', {}, '', 'flex'), panel = tag('div');
+  const wf = tag('button', { 'data-testid': 'worked-for-collapsible', 'aria-expanded': 'true' });
+  const chip = tag('button', { 'data-testid': 'step-plan-chip' });
+  const progress = makePlannerStep({ response: 'Next: editing' });
+  const edit = makeGenericStep('edit_file'), run = makeGenericStep('run_command');
+  const singular = { steps: [progress] };
+  wf.__reactFiber$test = { stateNode: wf, return: { memoizedProps: {
+    segment: singular, segments: [singular, { steps: [edit, run] }],
+  } } };
+  const group = (props, parent, boundary = null) => {
+    const btn = tag('button', { 'data-testid': 'tool-group-collapsible' });
+    btn.__reactFiber$test = { stateNode: btn, return: { stateNode: boundary, memoizedProps: props } };
+    parent.appendChild(btn);
+    return btn;
+  };
+  const grp = group({ toolGroup: { steps: [edit, run] } }, panel);
+  const second = group({ group: { steps: [run] } }, panel);
+  const noFiber = group(null, panel); delete noFiber.__reactFiber$test;
+  const cardNotGroup = group({ segment: { steps: [run] }, groupSteps: [edit] }, panel);
+  const bareSteps = group({ steps: [edit] }, panel);
+  const pastBoundary = group({ groupSteps: [edit] }, panel, panel);
+  const outside = group({ groupSteps: [run] }, body);
+  // A legitimate expanded card may contain an intermediate response in an indexed step.
+  const step = tag('div', { 'data-step-index': '2' });
+  step.appendChild(tag('div', { 'data-testid': 'planner-response-text' }, 'Intermediate update'));
+  panel.appendChild(step);
+  row.append(wf, chip); card.append(row, panel); body.appendChild(card);
+
+  const guarded = [wf, grp, second].map(btn => {
+    const label = tag('span', {}, 'Host label'), chevron = tag('svg');
+    btn.append(label, chevron);
+    Object.freeze(btn.children);
+    return () => {
+      assert.equal(btn.children.length, 2);
+      assert.equal(btn.children[0], label);
+      assert.equal(btn.children[1], chevron);
+      assert.equal(btn.textContent, 'Host label');
+    };
+  });
+  const check = () => guarded.forEach(checkButton => checkButton());
+  sync(); check();
+  assert.equal(panel.getAttribute('data-ag-cs-step-body'), 'steps');
+  assert.equal(row.getAttribute('data-ag-cs-wf-row-summary'), '· 1 update · 2 tools');
+  assert.equal(grp.getAttribute('data-ag-cs-tool-counts'), '· 1 command · 1 edit');
+  assert.equal(second.getAttribute('data-ag-cs-tool-counts'), '· 1 command');
+  for (const btn of [noFiber, cardNotGroup, bareSteps, pastBoundary, outside]) {
+    assert.equal(btn.hasAttribute('data-ag-cs-tool-counts'), false);
+  }
+  chip.remove();
+  wf.remove(); panel.remove(); card.append(wf, panel); // host switches to direct layout
+  cfg.language = 'ja';
+  grp.__reactFiber$test.return.memoizedProps.toolGroup.steps = [run, run];
+  delete second.__reactFiber$test;
+  sync(); check();
+  assert.equal(grp.getAttribute('data-ag-cs-tool-counts'), '· コマンド 2件');
+  assert.equal(second.hasAttribute('data-ag-cs-tool-counts'), false);
+  assert.equal(wf.getAttribute('data-ag-cs-wf-text'), '· 進捗 1件 · ツール 2件');
+  assert.equal(row.hasAttribute('data-ag-cs-wf-row-summary'), false);
+  wf.setAttribute('aria-expanded', 'false');
+  sync(); check();
+  assert.equal(grp.hasAttribute('data-ag-cs-tool-counts'), false);
+  wf.setAttribute('aria-expanded', 'true');
+  cfg.stepTimelineStyle = 'off';
+  sync(); check();
+  assert.equal(panel.hasAttribute('data-ag-cs-step-body'), false);
+  assert.equal(grp.hasAttribute('data-ag-cs-tool-counts'), true, 'counts follow workedForSummary, not timeline style');
+  cfg.workedForSummary = false;
+  sync(); check();
+  assert.equal(wf.hasAttribute('data-ag-cs-wf-text'), false);
+  assert.equal(grp.hasAttribute('data-ag-cs-tool-counts'), false);
+  cfg.workedForSummary = true;
+  sync();
+  vm.runInNewContext(cdp.REMOVE_EXPRESSION, dom.sandbox); // no live controller
+  assert.equal(grp.hasAttribute('data-ag-cs-tool-counts'), false);
+  check();
+  assert.match(STYLE_CSS, /\[data-ag-cs-wf-text\] > span \+ svg:last-child\s*\{\s*order:\s*1;/);
+  assert.match(STYLE_CSS, /content:\s*attr\(data-ag-cs-tool-counts\)/);
+});
+
+test('a missing card Fiber does not borrow conversation-wide segments', () => {
+  const { tag, body, sync } = streamFixture();
+  const view = tag('div', { 'data-testid': 'conversation-view' }), card = tag('div');
+  const wf = tag('button', { 'data-testid': 'worked-for-collapsible', 'aria-expanded': 'false' });
+  wf.__reactFiber$test = { stateNode: wf, return: { stateNode: card, return: { stateNode: view,
+    return: { memoizedProps: { segments: [{ steps: [makeGenericStep('run_command')] }] } },
+  } } };
+  card.appendChild(wf); view.appendChild(card); body.appendChild(view);
+  sync();
+  assert.equal(wf.hasAttribute('data-ag-cs-wf-text'), false);
+});
+
+test('a missing expanded panel does not absorb an adjacent collapsed card or its retained groups', () => {
+  const { tag, body, sync } = streamFixture();
+  const expanded = tag('button', { 'data-testid': 'worked-for-collapsible', 'aria-expanded': 'true' });
+  const card = tag('div'), header = tag('div'), retained = tag('div');
+  const collapsed = tag('button', { 'data-testid': 'worked-for-collapsible', 'aria-expanded': 'false' });
+  const group = tag('button', { 'data-testid': 'tool-group-collapsible' });
+  group.__reactFiber$test = { memoizedProps: { groupSteps: [makeGenericStep('run_command')] } };
+  header.appendChild(collapsed); retained.appendChild(group); card.append(header, retained); body.append(expanded, card);
+  sync();
+  assert.equal(card.hasAttribute('data-ag-cs-step-body'), false);
+  assert.equal(group.hasAttribute('data-ag-cs-tool-counts'), false);
+});
+
+test('conversation stylesheet runs preserve cascade barriers, CSSOM edits, ownership and teardown', () => {
+  const dom = createMiniDom();
+  const { sandbox, makeEl, body } = dom;
+  const doc = sandbox.document;
+  const view = makeEl('div', { attrs: { 'data-testid': 'conversation-view' } });
+  body.append(view);
+  const marker = 'data-ag-cs-duplicate-style';
+  let onRecords, onStyleAttribute;
+  sandbox.MutationObserver = class {
+    constructor(fn) { this.fn = fn; }
+    observe(target, opts) {
+      if (opts.attributeFilter?.includes('aria-expanded')) onRecords = this.fn;
+      if (target.tagName === 'STYLE' && opts.attributes) onStyleAttribute = this.fn;
+    }
+    disconnect() {}
+  };
+  const css = '.x { color: red; }';
+  function style(parent = view, { text = css, attrs = {}, rule = text, disabled = false } = {}) {
+    const el = makeEl('style', { text, attrs });
+    el.namespaceURI = 'http://www.w3.org/1999/xhtml';
+    el.sheet = { ownerNode: el, href: null, media: { mediaText: '' }, disabled,
+      cssRules: [{ type: 1, cssRules: [], cssText: rule }] };
+    parent.append(el);
+    return el;
+  }
+  Object.defineProperty(doc, 'styleSheets', { get: () => doc.querySelectorAll('style').map(n => n.sheet).filter(Boolean) });
+  const pendingLink = makeEl('link', { attrs: { rel: 'stylesheet' } });
+  const a = style(), b = style();
+  view.append(pendingLink);
+  const c = style(), d = style();
+  const edited = style(view, { rule: '.x { color: blue; }' });
+  const scoped = style(view, { attrs: { scoped: '' } });
+  const conditional = style(view, { attrs: { media: 'print' } });
+  const named = style(view, { attrs: { id: 'named-host-style' } });
+  const off = style(view, { disabled: true });
+  const cloned = style(view, { attrs: { [marker]: '1' }, disabled: true });
+  const group1 = style(view, { text: '@layer ui { .x { color: red } }' });
+  const group2 = style(view, { text: group1.textContent });
+  const plugin = makeEl('div', { className: 'ag-cs-inline-stats' });
+  view.append(plugin);
+  const own1 = style(plugin), own2 = style(plugin);
+  const elsewhere = makeEl('div'); body.append(elsewhere);
+  const outside1 = style(elsewhere), outside2 = style(elsewhere);
+  const originalChildren = [...view.children];
+  try {
+    vm.runInNewContext(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, language: 'en', stepTimelineStyle: 'guide' }), sandbox);
+    assert.deepEqual(view.children, originalChildren, 'no host nodes moved or removed');
+    for (const el of [b, d]) {
+      assert.equal(el.sheet.disabled, true);
+      assert.equal(el.getAttribute(marker), '1');
+    }
+    for (const el of [a, c, edited, scoped, conditional, named, group1, group2, own1, own2, outside1, outside2]) {
+      assert.equal(el.sheet.disabled, false);
+      assert.equal(el.hasAttribute(marker), false);
+    }
+    assert.equal(off.hasAttribute(marker), false);
+    let writes = 0;
+    const set = b.setAttribute;
+    b.setAttribute = (...args) => { writes++; set(...args); };
+    const change = target => onRecords([{ type: 'childList', target, addedNodes: [], removedNodes: [] }]);
+    change(a);
+    assert.equal(writes, 0, 'steady-state stylesheet scans do not write marker attributes');
+    a.setAttribute('media', 'print');
+    onStyleAttribute();
+    assert.equal(b.sheet.disabled, false, 'an attribute edit to the canonical style restores its neighbor');
+    a.removeAttribute('media'); change(a);
+    a.textContent = a.sheet.cssRules[0].cssText = '.x { color: green; }';
+    change(a);
+    assert.equal(b.sheet.disabled, false, 'a formerly redundant neighbor now matters');
+    assert.equal(b.hasAttribute(marker), false);
+    a.textContent = a.sheet.cssRules[0].cssText = css;
+    change(a);
+    assert.equal(b.sheet.disabled, true);
+    c.sheet.cssRules[0].cssText = '.x { color: blue; }';
+    change(c);
+    assert.equal(d.sheet.disabled, false, 'CSSOM may differ even with identical source text');
+    b.remove();
+    onRecords([{ type: 'childList', target: view, addedNodes: [], removedNodes: [b] }]);
+    assert.equal(b.sheet.disabled, false, 'detached host subtree is safe to recycle');
+    assert.equal(b.hasAttribute(marker), false);
+    c.sheet.cssRules[0].cssText = css;
+    change(c);
+    assert.equal(d.sheet.disabled, true);
+    sandbox.__agClaudeStudio.refreshConfig({ stepTimelineStyle: 'off' });
+    assert.equal(d.sheet.disabled, false);
+    sandbox.__agClaudeStudio.refreshConfig({ stepTimelineStyle: 'card' });
+    assert.equal(d.sheet.disabled, true);
+    const oldSheet = d.sheet;
+    d.sheet = { ...oldSheet, disabled: true }; // Host replaced the sheet and independently disabled it.
+    change(d);
+    assert.equal(oldSheet.disabled, false);
+    assert.equal(d.sheet.disabled, true);
+    assert.equal(d.hasAttribute(marker), false);
+    const e = style(), f = style();
+    change(f);
+    assert.equal(e.sheet.disabled, false);
+    assert.equal(f.sheet.disabled, true);
+    f.removeAttribute(marker); // Host reconciled attributes before the controller disappeared.
+    // Simulate an interrupted runtime: the standalone CDP sweep also validates sheet identity.
+    vm.runInContext('(' + require('../src/ui-runtime.js').clearRuntimeDom.toString() + ')()', sandbox);
+    assert.equal(f.sheet.disabled, false);
+    assert.equal(f.hasAttribute(marker), false);
+    for (const el of [off, cloned, d]) assert.equal(el.sheet.disabled, true, 'never enable an independently disabled sheet');
+    assert.doesNotThrow(() => sandbox.__agClaudeStudio.refreshConfig({ stepTimelineStyle: 'off' }));
+    assert.doesNotThrow(() => sandbox.__agClaudeStudio.destroy());
+  } finally { dom.cleanup(); }
+});
+
+test('only closing the final Worked-for trims its turn; reopen, new turn, toggle-off and removal restore it', () => {
+  const dom = createMiniDom();
+  const { sandbox, makeEl, body } = dom;
+  const view = makeEl('div', { attrs: { 'data-testid': 'conversation-view' } });
+  const list = makeEl('div', { className: 'relative flex flex-col gap-y-3' });
+  view.append(list); body.append(view);
+  function turn(expanded) {
+    const response = makeEl('div', { attrs: { 'data-testid': 'agent-response' } });
+    const button = makeEl('button', { attrs: { 'data-testid': 'worked-for-collapsible', 'aria-expanded': String(expanded) } });
+    response.append(button); list.append(response);
+    return { response, button };
+  }
+  const first = turn(true), last = turn(false);
+  const attr = 'data-ag-cs-collapsed-last-turn';
+  try {
+    vm.runInNewContext(cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, language: 'en', stepTimelineStyle: 'guide' }), sandbox);
+    const sync = (patch = {}) => sandbox.__agClaudeStudio.refreshConfig(patch);
+    const expand = (x, v) => { x.button.setAttribute('aria-expanded', String(v)); sync(); };
+    assert.equal(last.response.hasAttribute(attr), false, 'a native default-collapsed header is not a collapse event');
+    expand(first, false);
+    assert.equal(first.response.hasAttribute(attr), false);
+    expand(last, true); expand(last, false);
+    assert.equal(last.response.getAttribute(attr), '1');
+    expand(last, true);
+    assert.equal(last.response.hasAttribute(attr), false);
+    expand(last, false);
+    const next = turn(true); sync();
+    assert.equal(last.response.hasAttribute(attr), false);
+    expand(next, false);
+    assert.equal(next.response.hasAttribute(attr), true);
+    sync({ stepTimelineStyle: 'off' });
+    assert.equal(next.response.hasAttribute(attr), false);
+    sync({ stepTimelineStyle: 'card' }); expand(next, true); expand(next, false);
+    vm.runInContext(cdp.REMOVE_EXPRESSION, sandbox);
+    assert.equal(next.response.hasAttribute(attr), false);
+    assert.match(STYLE_CSS, /\[data-ag-cs-collapsed-last-turn="1"\]:last-child\s*\{\s*min-height: 0 !important;/);
+  } finally { dom.cleanup(); }
 });

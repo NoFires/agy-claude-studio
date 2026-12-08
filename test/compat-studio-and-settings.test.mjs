@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { execFileSync } from 'node:child_process';
 import cdp from '../src/cdp.js';
 import i18nLocales from '../src/i18n-locales.js';
 import mcpHost from '../plugin/mcp-host.js';
@@ -59,6 +60,8 @@ test('MCP lifecycle host exposes zero tools and Studio UI exposes pure palettes,
   );
   assert.ok(studioHtml.includes('agCsStudioActiveTab') && studioHtml.includes('agCsStudioCollapseDefaultV2'), 'Studio UI persists active tab and defaults settings cards collapsed on v2');
   assert.ok(studioHtml.includes('notify-section') && studioHtml.includes('overview-notify-card'), 'Studio UI includes mobile push cards on both Overview and Settings');
+  assert.match(studioHtml, /id="notify-suppress-children" aria-labelledby="notify-suppress-children-name"/);
+  assert.equal((studioHtml.match(/suppressChildren: \[/g) || []).length, 5, 'filter has a label and hint in all five UI locales');
   assert.ok(studioHtml.includes('/api/notify') && studioHtml.includes('/api/notify/test'), 'Studio UI wires mobile push save and test endpoints');
   assert.equal(/liangwufeng|performanceBackdrop/i.test(studioHtml), false, 'Studio UI contains no Liang Wufeng controls');
 
@@ -238,6 +241,7 @@ test('cdp.syncRemoteI18nCompat and Studio update helpers validate remote payload
     const initialNotify = studioMod.getNotifyConfigApi({ dataDir: notifyDir });
     assert.equal(initialNotify.ok, true);
     assert.equal(initialNotify.configured, false);
+    assert.equal(initialNotify.config.suppressChildNotifications, true);
 
     const unconfTest = await studioMod.testNotifyApi({}, { dataDir: notifyDir, fetchFn: async () => ({ ok: true }) });
     assert.equal(unconfTest.ok, false);
@@ -248,12 +252,15 @@ test('cdp.syncRemoteI18nCompat and Studio update helpers validate remote payload
         enabled: true,
         channel: 'ntfy',
         minDurationSec: 20,
+        suppressChildNotifications: false,
         channels: { ntfy: { topic: 'my-phone' } },
       },
       { dataDir: notifyDir }
     );
     assert.equal(savedNotify.ok, true);
     assert.equal(savedNotify.configured, true);
+    assert.equal(savedNotify.config.suppressChildNotifications, false);
+    assert.equal(studioMod.getNotifyConfigApi({ dataDir: notifyDir }).config.suppressChildNotifications, false);
     assert.equal(fs.existsSync(path.join(notifyDir, 'notify.json')), true);
     assert.equal(fs.existsSync(path.join(notifyDir, 'config.json')), false);
 
@@ -766,6 +773,10 @@ test('Settings and /customizations Skills section mounts compact translate pill 
   dialog.setAttribute('role', 'dialog');
   const hiddenSec = buildSkillsSection('hidden-skill', 'Hidden tab English description that must not mount.', true);
   const visibleSec = buildSkillsSection('agy-customizations', 'Comprehensive guide and reference for Antigravity.', false);
+  const termRow = mkNode('div');
+  const termLabel = mkText('Pull request');
+  termRow.appendChild(termLabel);
+  visibleSec.descText.parentElement.parentElement.appendChild(termRow);
   dialog.appendChild(hiddenSec.tabPane);
   dialog.appendChild(visibleSec.tabPane);
   doc.body.appendChild(dialog);
@@ -778,7 +789,7 @@ test('Settings and /customizations Skills section mounts compact translate pill 
     getComputedStyle: (el) => ({ display: el?.style?.display || 'block', visibility: el?.style?.visibility || 'visible' }),
     fetch: async (url) => {
       fetchCalls.push(String(url));
-      return { ok: true, status: 200, json: async () => [[['Antigravity 自定义系统的完整指南与参考。']]] };
+      return { ok: true, status: 200, json: async () => [[['Antigravity 自定义系统的完整指南与参考。\n拉取请求']]] };
     },
     AbortController,
     MutationObserver: class { observe() {} disconnect() {} },
@@ -819,11 +830,34 @@ test('Settings and /customizations Skills section mounts compact translate pill 
     assert.equal(visibleSec.descText.nodeValue, 'Antigravity 自定义系统的完整指南与参考。');
     assert.match(btn.innerHTML, /显示原文/);
 
+    assert.equal(termLabel.nodeValue, '拉取请求');
+    sandbox.__agClaudeStudio.refreshConfig({ translationDepth: 'keep-terms' });
+    assert.equal(termLabel.nodeValue, 'Pull request');
+    assert.equal(visibleSec.descText.nodeValue, 'Antigravity 自定义系统的完整指南与参考。');
+    sandbox.__agClaudeStudio.refreshConfig({ translationDepth: 'full' });
+    assert.equal(termLabel.nodeValue, '拉取请求');
+    assert.equal(fetchCalls.length, 1, 'depth changes only re-display the cached result');
+
     // Click again to restore original English description
     btn.click();
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(visibleSec.descText.nodeValue, 'Comprehensive guide and reference for Antigravity.');
     assert.match(btn.innerHTML, /翻译说明/);
+
+    // A React-reused text node must not inherit the former label's translation.
+    visibleSec.descText.nodeValue = 'Updated skill description from the host.';
+    let resolveResponse;
+    sandbox.fetch = async () => {
+      fetchCalls.push('fixture');
+      return new Promise((resolve) => { resolveResponse = resolve; });
+    };
+    btn.click();
+    await new Promise(setImmediate);
+    assert.equal(fetchCalls.length, 2, 'new host text requires its own translation');
+    visibleSec.descText.nodeValue = 'Another update while translation was pending.';
+    resolveResponse({ ok: true, json: async () => [[['只适用于上一个标签。']]] });
+    await new Promise(setImmediate);
+    assert.equal(visibleSec.descText.nodeValue, 'Another update while translation was pending.');
   } finally {
     for (const id of timers) clearTimeout(id);
   }
@@ -891,9 +925,9 @@ test('Studio Settings groups and single-open accordion keep exactly one section 
   assert.equal(api.SETTINGS_RAIL_DIVIDER_BEFORE.has('telemetry'), true);
   const byId = Object.fromEntries(api.GROUP_DEFS.map((g) => [g.id, g.keys]));
   const subById = Object.fromEntries(api.GROUP_DEFS.map((g) => [g.id, g.subgroups || []]));
-  assert.deepEqual(Array.from(byId.translation), ['language', 'pluginPageTranslate']);
+  assert.deepEqual(Array.from(byId.translation), ['language', 'translationDepth', 'pluginPageTranslate']);
   assert.deepEqual(Array.from(byId.thought), ['thoughtTranslate', 'thoughtAutoTranslate', 'thoughtAutoExpand']);
-  assert.deepEqual(Array.from(byId.labs), []);
+  assert.deepEqual(Array.from(byId.labs), ['sidebarExtensionsSection']);
   assert.deepEqual(Array.from(byId.basics), ['pinRightPane', 'palette', 'homeLayout', 'sidebarCompact']);
   assert.equal(byId.basics[0], 'pinRightPane', 'pinRightPane must be the first item in basics');
   assert.ok(!byId.telemetry.includes('pinRightPane'), 'pinRightPane must no longer be in telemetry');
@@ -923,7 +957,7 @@ test('Studio Settings groups and single-open accordion keep exactly one section 
   assert.deepEqual(
     Array.from(subById.efficiency).map((s) => ({ beforeKey: s.beforeKey, titleKey: s.titleKey })),
     [
-      { beforeKey: 'stepTimelineStyle', titleKey: 'subReadingClarity' },
+      { beforeKey: 'compactChatLayout', titleKey: 'subReadingClarity' },
       { beforeKey: 'orchestratorSwitch', titleKey: 'subWorkflowTools' },
     ]
   );
@@ -1044,10 +1078,603 @@ test('configSchemaVersion v2->v3 enables pinRightPane once on v1 upgrade while r
       ['compactPresetClean', 'clean'],
       ['compactPresetDev', 'dev'],
       ['compactPresetContinue', 'continue'],
+      ['compactPresetHandoff', 'handoff'],
     ]) {
       const text = ui[uiKey];
       assert.ok(text && text.length <= 600, `${lang}.${uiKey} must fit <= 600 chars (got ${text?.length})`);
       assert.equal(studioCopy[lang][htmlKey], text, `Studio COMPACT_PRESET_COPY.${lang}.${htmlKey} must match i18n-locales`);
     }
   }
+});
+
+test('Studio custom provider: edit locally, test the current draft, save and explicitly clear only its key', async (t) => {
+  const { getAiTranslateConfigApi, saveAiTranslateConfigApi, testAiTranslateApi } = await import('../sidecars/studio/main.mjs');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cs-provider-ui-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const ctx = { dataDir, env: {}, language: 'zh-CN' };
+  const calls = [];
+  const outbound = [];
+  const toasts = [];
+  const dummyKey = 'custom-test-value';
+  const routes = {
+    read: () => getAiTranslateConfigApi(ctx),
+    save: (draft) => saveAiTranslateConfigApi(draft, ctx),
+    test: (draft) => testAiTranslateApi(draft, {
+      ...ctx,
+      fetchImpl: async (url, options) => {
+        outbound.push({ url: String(url), options });
+        return Response.json({ choices: [{ message: { content: '测试译文' } }] });
+      },
+    }),
+  };
+  assert.equal(routes.save({ apiKey: 'studio-test-value' }).ok, true);
+
+  // Exercise actual input/change/click listeners and Sidecar APIs, without a
+  // browser dependency or network. The test renderer only needs these DOM methods.
+  const make = (tag) => {
+    const attrs = new Map();
+    const handlers = new Map();
+    return {
+      tag, children: [], style: {}, classList: { add() {}, toggle() {} },
+      setAttribute(k, v) { attrs.set(k, v); }, getAttribute(k) { return attrs.get(k); },
+      append(...nodes) { for (const node of nodes) this.appendChild(node); },
+      appendChild(node) { node.parentElement = this; this.children.push(node); },
+      replaceChild(node, old) { node.parentElement = this; this.children[this.children.indexOf(old)] = node; },
+      addEventListener(type, handler) { handlers.set(type, handler); },
+      fire(type) { handlers.get(type)?.({ preventDefault() {}, stopPropagation() {} }); },
+      querySelector() { return null; },
+    };
+  };
+  const root = make('div');
+  const vmCtx = {
+    currentConfig: { language: 'en' },
+    getT: () => ({ readFailed: 'Status error', loading: 'Loading' }),
+    AI_TR_DEFAULT_MODELS: ['gemma-4-26b-a4b-it'],
+    document: {
+      createElement: make,
+      querySelector: (sel) => sel === '#sections .ai-tr-card' ? root.children[0] : null,
+    },
+    showToast: (msg) => toasts.push(msg),
+    apiFetch: async (url, options) => {
+      const name = url.split('/').pop();
+      const payload = JSON.parse(options.body);
+      calls.push({ name, payload });
+      const response = await routes[name](payload);
+      return { json: async () => response };
+    },
+  };
+  const api = vm.runInNewContext(readSettingsScript('translation.js') +
+    '\n({ buildAiTranslateCard, loadAiTranslateConfig, state: aiTrState })', vmCtx);
+  root.appendChild(api.buildAiTranslateCard());
+  const readConfig = routes.read;
+  routes.read = () => ({ ok: false, error: 'read_failed' });
+  await api.loadAiTranslateConfig();
+  assert.equal(api.state.loaded, false, 'failed read must remain eligible for retry');
+  assert.match(root.children[0].textContent, /Status error/);
+  assert.equal(root.children[0].children.length, 0, 'no default provider or actions on a failed read');
+  routes.read = readConfig;
+  await api.loadAiTranslateConfig();
+  assert.equal(api.state.loaded, true);
+  const walk = (n) => [n, ...n.children.flatMap(walk)];
+  const find = (fn) => walk(root).find(fn);
+  const byId = (id) => find((n) => n.id === id);
+  const input = (id, value) => { const n = byId(id); n.value = value; n.fire('input'); };
+  const choose = (id) => { const n = find((el) => el.type === 'radio' && el.value === id); n.checked = true; n.fire('change'); };
+  const click = async (text) => {
+    const n = find((el) => el.tag === 'button' && el.textContent === text);
+    assert.ok(n && !n.hidden && !n.disabled, text);
+    n.fire('click');
+    await new Promise(setImmediate);
+  };
+
+  input('ai-tr-api-key', 'unused-studio-draft');
+  choose('openai-compatible');
+  assert.equal(byId('ai-tr-model-primary'), undefined);
+  assert.equal(byId('ai-tr-api-key').value, '');
+  assert.equal(byId('ai-tr-api-key').type, 'password');
+  input('ai-tr-endpoint', 'http://127.0.0.1:8000/v1/');
+  input('ai-tr-custom-model', 'example/index:local');
+  assert.deepEqual(calls.map((c) => c.name), ['read', 'read']);
+  assert.equal(outbound.length, 0);
+
+  await click('Test');
+  const keylessPayload = { provider: 'openai-compatible', customPrompt: '', openaiBaseUrl: 'http://127.0.0.1:8000/v1/', openaiModel: 'example/index:local', openaiReasoningEffort: '' };
+  assert.deepEqual(calls.at(-1), { name: 'test', payload: keylessPayload });
+  assert.equal(outbound.length, 1);
+  assert.equal(outbound[0].url, 'http://127.0.0.1:8000/v1/chat/completions');
+  assert.equal(new Headers(outbound[0].options.headers).has('Authorization'), false);
+  assert.equal(api.state.testResult?.modelUsed, 'example/index:local');
+  assert.equal(routes.read().config.provider, 'ai-studio'); // Test did not save.
+
+  input('ai-tr-api-key', dummyKey);
+  await click('Save');
+  assert.deepEqual(calls.at(-1).payload, { ...keylessPayload, openaiApiKey: dummyKey });
+  assert.equal(outbound.length, 1);
+  assert.equal(byId('ai-tr-api-key').value, '');
+  assert.equal(walk(root).some((n) => String(n.textContent || '').includes(dummyKey)), false);
+  assert.equal(JSON.stringify(toasts).includes(dummyKey), false);
+  assert.equal(routes.read().config.hasKey, true);
+
+  await click('Save');
+  assert.equal('openaiApiKey' in calls.at(-1).payload, false); // Blank means unchanged.
+  assert.equal(routes.read().config.hasKey, true);
+  input('ai-tr-custom-model', 'unsaved-model');
+  await click('Clear Key');
+  assert.deepEqual(calls.at(-1).payload, { provider: 'openai-compatible', clearKey: true });
+  assert.equal(routes.read().config.openaiModel, 'example/index:local');
+  assert.equal(byId('ai-tr-custom-model').value, 'unsaved-model');
+  assert.equal(routes.read().config.openaiKeyMasked, '');
+  assert.ok(routes.read().config.aiStudioKeyMasked);
+
+  input('ai-tr-api-key', dummyKey);
+  input('ai-tr-endpoint', 'http://localhost:9000/v1');
+  assert.equal(byId('ai-tr-api-key').value, '', 'Editing a destination discards a pending key');
+  input('ai-tr-api-key', dummyKey);
+  choose('ai-studio');
+  assert.equal(byId('ai-tr-api-key').value, '');
+  assert.equal(byId('ai-tr-custom-model'), undefined);
+  await click('Save');
+  for (const prop of ['openaiApiKey', 'openaiModel', 'openaiBaseUrl', 'openaiReasoningEffort', 'apiKey']) {
+    assert.equal(prop in calls.at(-1).payload, false);
+  }
+  assert.equal(outbound.length, 1, 'Only the explicit Test click contacted a provider');
+});
+
+test('the rendered thought mode description includes the native Detailed setting hint in every locale', () => {
+  const texts = vm.runInNewContext(readSettingsScript('localization.js') + '\nTEXTS', {});
+  for (const [lang, expected] of Object.entries({
+    en: /Detailed.*Settings → Appearance → Conversation/, 'zh-CN': /设置 → 外观 → 对话.*详细/,
+    'zh-TW': /設定 → 外觀 → 對話.*詳細/, yue: /設定 → 外觀 → 對話.*詳細/, ja: /設定 → 外観 → 会話.*詳細/,
+  })) {
+    assert.match(texts[lang].items.thoughtTranslate[1], expected);
+  }
+  assert.match(readSettingsScript('settings-form.js'), /segDesc\.textContent = [^;]*descText/);
+});
+
+test('Studio reset confirmation is cancelable, single-flight, and clears only its own preferences after a successful POST', async () => {
+  const html = readStudioHtml();
+  const ids = new Map();
+  let focused;
+  for (const match of html.matchAll(/<[^<>]+\bid="([^"]+)"[^<>]*>/g)) {
+    const id = match[1];
+    ids.set(id, {
+      hidden: /\bhidden\b/.test(match[0]), listeners: {},
+      classList: { toggle() {} }, setAttribute() {}, querySelectorAll: () => [],
+      focus() { focused = id; },
+      addEventListener(type, fn) { this.listeners[type] = fn; },
+    });
+  }
+  const fire = (id, type = 'click', event = {}) => ids.get(id).listeners[type](event);
+  const names = ['agCsStudioActiveTab', 'agCsStudioCollapsedGroups', 'agCsStudioCollapseDefaultV2', 'agCsStudioCollapseAccordionV3'];
+  const external = [['other.app', 'one'], ['agCsStudioUnrelatedSecret', 'two']];
+  const storage = new Map([...external, ...names.map((key, i) => [key, ['settings', '["updates","scripts"]', '1', '1'][i]])]);
+  const calls = [];
+  let respond;
+  const notices = [];
+  const ctx = vm.createContext({
+    document: { getElementById: (id) => ids.get(id) },
+    window: {
+      addEventListener() {},
+      sidecar: { fetch(url, { method }) {
+        calls.push({ url, method });
+        return new Promise((resolve) => { respond = (ok, result) => resolve({ ok, json: async () => result }); });
+      } },
+      localStorage: {
+        getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value),
+        removeItem: (key) => storage.delete(key),
+      },
+    },
+    syncHostThemeAttr() {}, refreshChatData() {}, renderStaticChrome() {}, renderForm() {},
+    showToast(msg, kind) { notices.push(kind); },
+  });
+  // Run the real event bindings and storage logic, not a separate model of the flow.
+  vm.runInContext(['localization.js', 'settings-state.js', 'tabs.js'].map(readSettingsScript).join('\n'), ctx);
+  vm.runInContext('renderSettingsRail = () => {};', ctx);
+  vm.runInContext(readSettingsScript('actions.js'), ctx);
+  const before = [...storage];
+
+  assert.equal(ids.get('reset-prompt').hidden, true);
+  await fire('btn-reset-confirm'); // even a synthetic click on a hidden button cannot submit.
+  fire('btn-reset');
+  assert.equal(ids.get('reset-prompt').hidden, false);
+  assert.equal(focused, 'btn-reset-cancel');
+  fire('btn-reset-cancel');
+  assert.equal(focused, 'btn-reset');
+  fire('btn-reset');
+  fire('reset-prompt', 'keydown', { key: 'Escape' });
+  assert.equal(ids.get('reset-prompt').hidden, true);
+  assert.deepEqual(calls, []);
+  assert.deepEqual([...storage], before);
+
+  fire('btn-reset');
+  for (const [ok, result] of [[false, { ok: true }], [true, { ok: false }]]) {
+    const pending = fire('btn-reset-confirm');
+    respond(ok, result);
+    await pending;
+    assert.deepEqual([...storage], before);
+    assert.equal(notices.at(-1), 'err');
+    assert.equal(ids.get('btn-reset-confirm').disabled, false, 'can retry after a failed reset');
+  }
+  const pending = fire('btn-reset-confirm');
+  assert.equal(ids.get('btn-reset-confirm').disabled, true);
+  await fire('btn-reset-confirm');
+  assert.deepEqual(calls, Array.from({ length: 3 }, () => ({ url: '/api/reset', method: 'POST' })));
+  assert.deepEqual([...storage], before, 'keep preferences until the write is acknowledged');
+  respond(true, { ok: true, config: { language: 'zh-CN' } });
+  await pending;
+  assert.deepEqual([...storage], external);
+  assert.equal(vm.runInContext("activeTab === 'chat' && !collapsedGroups.has('scripts') && ALL_SETTINGS_GROUP_IDS.every(id => collapsedGroups.has(id) === (id !== 'updates'))", ctx), true);
+  assert.equal(ids.get('reset-prompt').hidden, true);
+  assert.equal(focused, 'tab-btn-chat');
+  assert.equal(notices.at(-1), 'ok');
+});
+
+test('Studio reset route writes exact defaults without touching script, operation, credential or host files', (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'studio-reset-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const config = path.join(dir, 'config.json');
+  const protectedFiles = {
+    'notify.json': '{"enabled":true,"token":"test-notification-secret"}',
+    'ai-translate.json': '{"apiKey":"test-translation-secret"}',
+    'ops-state.json': '{"history":[1]}',
+    'scripts.json': '{"scripts":[{"id":"alpha"}]}',
+    'custom/alpha.js': '// user-authored script fixture\n',
+    'host.json': '{"plugins":{"agy-claude-studio":{"enabled":false}}}',
+  };
+  fs.mkdirSync(path.join(dir, 'custom'));
+  for (const [name, value] of Object.entries(protectedFiles)) fs.writeFileSync(path.join(dir, name), value);
+  fs.writeFileSync(config, JSON.stringify({ language: 'en', receivePrerelease: true, compactCustomText: 'custom setting' }));
+
+  // Configuration paths are captured on import. Use a child with fully isolated paths
+  // and a disabled fixture host so reinjection cannot reach the desktop.
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { registerStudioApis } from './sidecars/studio/main.mjs';
+    const routes = new Map();
+    registerStudioApis({api(path, fn, method) { if (method === 'POST') routes.set(path, fn); }});
+    console.log(JSON.stringify(await routes.get('/api/reset')({})));
+  `], {
+    cwd: ROOT_DIR, encoding: 'utf8',
+    env: { ...process.env, AGY_CLAUDE_STUDIO_PLUGIN_DATA: dir, AGY_CLAUDE_STUDIO_STATE_DIR: dir,
+      AGY_CLAUDE_STUDIO_CONFIG: config, AGY_CLAUDE_STUDIO_ANTIGRAVITY_CONFIG: path.join(dir, 'host.json') },
+  });
+  assert.deepEqual(JSON.parse(output), { ok: true, config: cdp.DEFAULT_CONFIG });
+  assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')), cdp.DEFAULT_CONFIG);
+  for (const [name, value] of Object.entries(protectedFiles)) {
+    assert.equal(fs.readFileSync(path.join(dir, name), 'utf8'), value, name);
+  }
+});
+
+test('Studio settings context menu renders 1 master switch + collapsible 2x2 pill switches with localized names & toasts', async () => {
+  const html = readStudioHtml();
+  const controlsCss = fs.readFileSync(path.join(ROOT_DIR, 'sidecars/studio/ui/styles/settings-controls.css'), 'utf8');
+  assert.match(controlsCss, /\.ctx-menu-grid\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s);
+  assert.doesNotMatch(controlsCss, /(?:^|[\s{},>+~])(?:\*|[a-z][\w-]*|:root)?:has\(/im);
+  assert.doesNotMatch(controlsCss, /(?:^|[\s{},>+~])\*\s*(?:,[^{]*)?\{[^{}]*\bscrollbar-width\s*:/im);
+  assert.ok(html.includes('ctx-menu-grid') && html.includes('ctx-menu-pill'));
+
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const classes = new Set();
+    const listeners = new Map();
+    const el = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      children: [],
+      attrs,
+      hasAttribute(k) { return attrs.has(k); },
+      style: { setProperty() {} },
+      classList: {
+        add(...cs) { cs.forEach((c) => classes.add(c)); },
+        remove(...cs) { cs.forEach((c) => classes.delete(c)); },
+        toggle(c, force) { if (force === undefined ? !classes.has(c) : force) classes.add(c); else classes.delete(c); },
+        contains(c) { return classes.has(c); },
+      },
+      get className() { return Array.from(classes).join(' '); },
+      set className(v) { classes.clear(); for (const c of String(v || '').split(/\s+/).filter(Boolean)) classes.add(c); },
+      get type() { return attrs.get('type') || ''; },
+      set type(v) { attrs.set('type', String(v)); },
+      get childElementCount() { return this.children.length; },
+      set innerHTML(v) {
+        if (v === '') {
+          for (const c of this.children) c.parentElement = null;
+          this.children = [];
+        }
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      focus(opts) {
+        docRef.activeElement = this;
+        focusCalls.push({ node: this, opts });
+      },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (matchesSelector(cur, sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      append(...nodes) { for (const n of nodes) this.appendChild(n); },
+      appendChild(n) { if (n && typeof n === 'object') { n.parentElement = this; this.children.push(n); } return n; },
+      addEventListener(type, fn) { listeners.set(type, fn); },
+      fire(type, ev = {}) { return listeners.get(type)?.({ preventDefault() {}, stopPropagation() {}, ...ev }); },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (matchesSelector(c, sel)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+    };
+    return el;
+  };
+
+  const focusCalls = [];
+  let customFetchHandler = null;
+  const docRef = {
+    documentElement: null,
+    activeElement: null,
+    createElement: makeEl,
+    getElementById: (id) => {
+      if (id === 'sections') return sectionsEl;
+      if (id === 'toast') return toastEl;
+      if (!dummyIds.has(id)) dummyIds.set(id, makeEl('div'));
+      return dummyIds.get(id);
+    },
+  };
+  const sectionsEl = makeEl('div');
+  const toastEl = makeEl('div');
+  const dummyIds = new Map();
+  const docEl = makeEl('html');
+  docRef.documentElement = docEl;
+  docEl.toggleAttribute = (k, f) => {
+    if (f) docEl.setAttribute(k, '');
+    else docEl.attrs.delete(k);
+  };
+  let toastTimerStub = null;
+  let storedCfg = { ...cdp.DEFAULT_CONFIG, language: 'zh-CN' };
+  const apiCalls = [];
+  const toasts = [];
+
+  const ctx = vm.createContext({
+    Set, Array, Object, Map, JSON, Math, Number, String, Boolean,
+    setTimeout: (fn) => { toastTimerStub = fn; return 1; },
+    clearTimeout: () => { toastTimerStub = null; },
+    document: docRef,
+    window: {
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      addEventListener() {},
+      sidecar: {
+        async fetch(url, opts) {
+          if (customFetchHandler) return customFetchHandler(url, opts);
+          const payload = JSON.parse(opts.body);
+          apiCalls.push({ url, payload });
+          if (url === '/api/config') {
+            const updates = payload.updates || { [payload.key]: payload.value };
+            storedCfg = { ...storedCfg, ...updates };
+            return { ok: true, json: async () => ({ ok: true, config: { ...storedCfg } }) };
+          }
+          if (url === '/api/status') {
+            return { ok: true, json: async () => ({ ok: true, config: { ...storedCfg } }) };
+          }
+          return { ok: true, json: async () => ({ ok: true }) };
+        },
+      },
+    },
+    aiTrState: { loaded: true, dirty: true },
+    loadNotifyConfig() {},
+    loadAiTranslateConfig() {},
+    syncHostThemeAttr() {},
+    requestHostThemeFromParent() {},
+    renderStaticChrome() {},
+    renderNotifySection() {},
+    renderSettingsRail() {},
+    loadActiveTab: () => 'settings',
+    loadCollapsedGroups: () => new Set(),
+    toggleGroupCollapse() {},
+    setSettingsAccordionOpen() {},
+    buildDepthControl: () => makeEl('div'),
+    buildAiTranslateCard: () => makeEl('div'),
+    hasClearableAiTrKey: () => false,
+    buildAiTranslateClearKeyRow: () => makeEl('div'),
+  });
+
+  const actionsSrc = readSettingsScript('actions.js');
+  const postActionIdx = actionsSrc.indexOf('    async function postAction(');
+  assert.ok(postActionIdx > 0);
+  vm.runInContext(
+    [
+      ...['localization.js', 'settings-state.js', 'theme.js', 'settings-options.js', 'settings-form.js'].map(readSettingsScript),
+      actionsSrc.slice(0, postActionIdx),
+      'function getT() { return TEXTS[currentConfig?.language] || TEXTS["zh-CN"]; }',
+    ].join('\n'),
+    ctx,
+  );
+  // Capture showToast messages cleanly & mark notifyLoaded to isolate config tests
+  vm.runInContext(
+    `notifyLoaded = true; const __origShowToast = showToast; showToast = (msg, kind = 'ok') => { __toasts.push({ msg, kind }); __origShowToast(msg, kind); };`,
+    Object.assign(ctx, { __toasts: toasts }),
+  );
+  ctx.currentConfig = { ...storedCfg };
+  ctx.renderForm(ctx.currentConfig, { force: true });
+
+  const effSec = () => sectionsEl.querySelector('[data-group-id="efficiency"]');
+  const masterRow = () => effSec().querySelector('[data-row-key="contextMenus"]');
+  const subRow = () => effSec().querySelector('[data-row-key="contextMenuTypes"]');
+  const masterCb = () => masterRow().querySelector('input');
+  const pills = () => subRow()?.querySelectorAll('button.ctx-menu-pill') || [];
+  const flush = () => new Promise(setImmediate);
+
+  // 1. Default render: 1 master row ON + 1 attached 2x2 sub-row with 4 ON pills, no legacy standalone rows
+  assert.ok(masterRow(), 'renders contextMenus master row');
+  assert.equal(masterRow().querySelector('.row-name').textContent, '右键菜单增强');
+  assert.equal(masterCb().checked, true);
+  assert.ok(subRow().classList.contains('is-stacked') && subRow().classList.contains('is-attached-sub'));
+  assert.equal(effSec().querySelector('[data-row-key="imageContextMenu"]'), null);
+  assert.equal(effSec().querySelector('[data-row-key="pluginCardContextMenu"]'), null);
+  assert.equal(effSec().querySelector('[data-row-key="fileTreeContextMenu"]'), null);
+  assert.deepEqual(
+    pills().map((b) => [b.getAttribute('data-ctx-key'), b.getAttribute('role'), b.getAttribute('aria-checked'), b.querySelector('.ctx-menu-pill-lbl').textContent, b.title]),
+    [
+      ['fileLinkContextMenu', 'switch', 'true', '聊天文件', '聊天文件右键菜单'],
+      ['imageContextMenu', 'switch', 'true', '对话图片', '图片右键菜单'],
+      ['pluginCardContextMenu', 'switch', 'true', '插件卡片', '插件卡片右键菜单'],
+      ['fileTreeContextMenu', 'switch', 'true', '文件树', '文件树右键菜单'],
+    ],
+  );
+
+  // 2. Toggle master OFF while focused -> restores focus to master switch with preventScroll & collapses sub-row
+  masterCb().focus();
+  masterCb().checked = false;
+  masterCb().fire('change');
+  await flush();
+  assert.deepEqual(apiCalls.at(-1).payload, {
+    updates: { fileLinkContextMenu: false, imageContextMenu: false, pluginCardContextMenu: false, fileTreeContextMenu: false },
+  });
+  assert.match(toasts.at(-1).msg, /右键菜单增强/);
+  assert.equal(toasts.at(-1).msg.includes('contextMenus'), false);
+  assert.equal(masterCb().checked, false);
+  assert.equal(subRow(), null, 'sub-row collapses when master switch turns OFF');
+  assert.equal(docRef.activeElement, masterCb(), 'focus restored to master checkbox after re-render');
+  assert.equal(focusCalls.at(-1).opts?.preventScroll, true);
+
+  // 3. Toggle master ON -> updates all 4 keys true, expands sub-row with 4 ON pills
+  masterCb().checked = true;
+  masterCb().fire('change');
+  await flush();
+  assert.deepEqual(apiCalls.at(-1).payload, {
+    updates: { fileLinkContextMenu: true, imageContextMenu: true, pluginCardContextMenu: true, fileTreeContextMenu: true },
+  });
+  assert.equal(masterCb().checked, true);
+  assert.equal(pills().every((b) => b.getAttribute('aria-checked') === 'true'), true);
+
+  // 4. Toggle single pill OFF while focused -> restores focus to same pill; turning OFF last pill hands focus back to master
+  pills()[1].focus();
+  pills()[1].fire('click'); // imageContextMenu -> false
+  await flush();
+  assert.deepEqual(apiCalls.at(-1).payload, { key: 'imageContextMenu', value: false });
+  assert.match(toasts.at(-1).msg, /图片右键菜单/);
+  assert.equal(masterCb().checked, true);
+  assert.equal(pills()[1].getAttribute('aria-checked'), 'false');
+  assert.equal(pills()[1].classList.contains('is-on'), false);
+  assert.equal(docRef.activeElement, pills()[1], 'focus restored to the toggled pill');
+
+  pills()[0].fire('click'); // fileLinkContextMenu -> false
+  await flush();
+  pills()[2].fire('click'); // pluginCardContextMenu -> false
+  await flush();
+  assert.equal(masterCb().checked, true);
+  assert.ok(subRow(), 'sub-row stays expanded while fileTreeContextMenu is still ON');
+
+  pills()[3].focus();
+  pills()[3].fire('click'); // last pill fileTreeContextMenu -> false
+  await flush();
+  assert.deepEqual(apiCalls.at(-1).payload, { key: 'fileTreeContextMenu', value: false });
+  assert.match(toasts.at(-1).msg, /文件树右键菜单/);
+  assert.equal(masterCb().checked, false, 'master switch auto-turns OFF when last pill turns OFF');
+  assert.equal(subRow(), null, 'sub-row collapses automatically when last pill turns OFF');
+  assert.equal(docRef.activeElement, masterCb(), 'when last pill collapses sub-row, focus hands back to master checkbox');
+
+  // 5. English & Japanese locales render concise pill labels + full hover title
+  await ctx.saveOne('language', 'en');
+  assert.equal(masterRow().querySelector('.row-name').textContent, 'Context Menu Enhancements');
+  masterCb().checked = true;
+  masterCb().fire('change');
+  await flush();
+  assert.deepEqual(
+    pills().map((b) => [b.querySelector('.ctx-menu-pill-lbl').textContent, b.title]),
+    [
+      ['Chat Files', 'Chat File Link Context Menu'],
+      ['Chat Images', 'Image Context Menu'],
+      ['Plugin Cards', 'Plugin Card Context Menu'],
+      ['File Tree', 'File Tree Context Menu'],
+    ],
+  );
+  masterCb().checked = false;
+  masterCb().fire('change');
+  await flush();
+  assert.match(toasts.at(-1).msg, /Context Menu Enhancements/);
+  assert.equal(toasts.at(-1).msg.includes('contextMenus'), false);
+
+  await ctx.saveOne('language', 'ja');
+  masterCb().checked = true;
+  masterCb().fire('change');
+  await flush();
+  assert.deepEqual(
+    pills().map((b) => [b.querySelector('.ctx-menu-pill-lbl').textContent, b.title]),
+    [
+      ['ファイル', 'チャット内ファイル右クリックメニュー'],
+      ['画像', '画像の右クリックメニュー'],
+      ['プラグイン', 'プラグインカードの右クリックメニュー'],
+      ['ツリー', 'ファイルツリーの右クリックメニュー'],
+    ],
+  );
+
+  // 6. Rapid double-click on same pill queues serialized writes with opposite intents & blocks stale refreshStatus overwrite
+  const pendingResolvers = [];
+  const serializedPayloads = [];
+  customFetchHandler = (url, { body }) => {
+    const payload = JSON.parse(body);
+    return new Promise((resolve) => {
+      pendingResolvers.push({ url, payload, resolve });
+    });
+  };
+
+  // Start a slow refreshStatus holding stale all-true snapshot
+  const staleStatusPromise = ctx.refreshStatus();
+  assert.equal(pendingResolvers.length, 1);
+  assert.equal(pendingResolvers[0].url, '/api/status');
+  const staleStatusReq = pendingResolvers.shift();
+
+  // Rapidly click imageContextMenu twice BEFORE first save completes -> must queue false then true, never two false!
+  const imgPill = pills()[1];
+  imgPill.fire('click');
+  imgPill.fire('click');
+  await flush();
+  assert.equal(pendingResolvers.length, 1, 'config saves are serialized: second POST waits for first');
+  const firstSave = pendingResolvers.shift();
+  serializedPayloads.push(firstSave.payload);
+  storedCfg = { ...storedCfg, [firstSave.payload.key]: firstSave.payload.value };
+  firstSave.resolve({ ok: true, json: async () => ({ ok: true, config: { ...storedCfg } }) });
+  await flush();
+
+  assert.equal(pendingResolvers.length, 1, 'second POST dispatches after first resolves');
+  const secondSave = pendingResolvers.shift();
+  serializedPayloads.push(secondSave.payload);
+  storedCfg = { ...storedCfg, [secondSave.payload.key]: secondSave.payload.value };
+  secondSave.resolve({ ok: true, json: async () => ({ ok: true, config: { ...storedCfg } }) });
+  await flush();
+  assert.deepEqual(serializedPayloads, [
+    { key: 'imageContextMenu', value: false },
+    { key: 'imageContextMenu', value: true },
+  ]);
+
+  // Now toggle master OFF, and resolve the stale /api/status AFTER saveMany finishes -> stale status must NOT revert master ON!
+  masterCb().fire('change');
+  await flush();
+  const masterOffSave = pendingResolvers.shift();
+  const staleSnapshot = { ...cdp.DEFAULT_CONFIG, language: 'ja' };
+  storedCfg = { ...storedCfg, ...masterOffSave.payload.updates };
+  masterOffSave.resolve({ ok: true, json: async () => ({ ok: true, config: { ...storedCfg } }) });
+  await flush();
+  assert.equal(masterCb().checked, false);
+
+  staleStatusReq.resolve({ ok: true, json: async () => ({ ok: true, config: staleSnapshot }) });
+  await staleStatusPromise;
+  assert.equal(masterCb().checked, false, 'stale refreshStatus snapshot cannot overwrite newer save');
+  assert.equal(subRow(), null);
 });

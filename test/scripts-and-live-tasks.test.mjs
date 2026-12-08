@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -72,6 +73,123 @@ test('scripts-core parses args, CRUDs entries in scripts.json, and executes scri
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+async function readCdpActivity(rows, { title = '', pathname = '/', buttons = [] } = {}) {
+  const { getLiveTasksCdpFallback } = await import('../sidecars/studio/server/cdp-bridge.mjs');
+  const document = {
+    title,
+    querySelectorAll: (selector) => selector === '[data-testid="conversation-row-sidebar"]' ? rows
+      : buttons.filter(({ selectorPart, disabled }) => selector.includes(selectorPart) && !disabled),
+  };
+  return getLiveTasksCdpFallback({
+    readActivePorts: () => [1],
+    listPages: () => [{ webSocketDebuggerUrl: 'fixture' }],
+    isAntigravityPageTarget: () => true,
+    CdpSession: { connect: () => ({ evaluate: (expr) => vm.runInNewContext(expr, { document, location: { pathname } }), close() {} }) },
+  });
+}
+
+function sidebarRow(title, id, runningMarker) {
+  return {
+    textContent: (title || '') + 'Ctrl+11分钟', // Adjacent spans have no delimiter in textContent.
+    getAttribute: (name) => name === 'data-cascade-id' ? id : null,
+    querySelector: (selector) => selector === 'span.truncate' && title ? { textContent: title }
+      : selector === 'time' ? { textContent: '1分钟' }
+      : runningMarker && selector.split(', ').includes(runningMarker) ? {} : null,
+  };
+}
+
+test('CDP activity reads the title and time separately, never parsing shortcuts out of a user title', async () => {
+  const literalTitle = 'Document <kbd>Ctrl+1</kbd> in 11分钟';
+  const snap = await readCdpActivity([sidebarRow('build'), sidebarRow(literalTitle), sidebarRow(null)]);
+  assert.equal(snap.available, true);
+  assert.equal(snap.recent[0].title, 'build');
+  assert.equal(snap.recent[0].timeLabel, '1分钟');
+  assert.equal(snap.recent[1].title, literalTitle);
+  assert.equal(snap.recent[2].title, 'Conversation', 'unrecognized host markup must not leak row chrome');
+});
+
+test('CDP activity keeps background spinners and deduplicates the visible composer by cascade ID or legacy title', async () => {
+  const rows = [
+    sidebarRow('Current task', 'current', '[data-testid="status-loading-spinner"]'),
+    ...Array.from({ length: 4 }, (_, i) => sidebarRow('Idle ' + i)),
+    sidebarRow('Background task', 'background', '[data-agent-state-dot]'),
+    sidebarRow('Legacy task', null, '.animate-spin'),
+  ];
+  const currentButton = { selectorPart: 'button[data-testid="input-cancel-button"]:not(:disabled)', offsetParent: {}, closest: () => null };
+  const props = { title: 'Current task - Antigravity', pathname: '/c/current', buttons: [currentButton] };
+  const runningIds = (snap) => Array.from(snap.running, (item) => item.id);
+  assert.deepEqual(runningIds(await readCdpActivity(rows, props)), ['current', 'background', 'dom_6']);
+
+  // The composer can report running before a mounted sidebar row updates.
+  rows[0] = sidebarRow('Current task', 'current');
+  const promoted = await readCdpActivity(rows, {
+    ...props,
+    buttons: [{ ...currentButton, offsetParent: null }, currentButton],
+  });
+  assert.deepEqual(runningIds(promoted), ['current', 'background', 'dom_6']);
+  assert.ok(!promoted.recent.some((item) => item.id === 'current'));
+
+  const invisible = await readCdpActivity(rows, {
+    ...props,
+    buttons: [{ ...currentButton, offsetParent: null }, { ...currentButton, disabled: true }],
+  });
+  assert.deepEqual(runningIds(invisible), ['background', 'dom_6']);
+
+  const legacyButton = { ...currentButton, selectorPart: 'button[data-testid="stop-button"]:not(:disabled)' };
+  assert.deepEqual(runningIds(await readCdpActivity(rows, {
+    title: 'Legacy task - Antigravity', buttons: [legacyButton],
+  })), ['background', 'dom_6']);
+  assert.deepEqual(runningIds(await readCdpActivity(rows, {
+    ...props, pathname: '/c/unmounted',
+  })), ['background', 'dom_6', 'unmounted']);
+  assert.deepEqual(runningIds(await readCdpActivity([], { buttons: [legacyButton] })), ['active_window']);
+});
+
+function renderActivity(data, language = 'zh-CN') {
+  function element() {
+    return {
+      parts: [],
+      append(...nodes) { this.parts.push(...nodes); },
+      appendChild(node) { this.parts.push(node); },
+      set textContent(text) { this.parts = [text]; },
+      get textContent() { return this.parts.map(p => typeof p === 'string' ? p : p.textContent).join(''); },
+    };
+  }
+  const list = element();
+  const ui = fs.readFileSync(new URL('../sidecars/studio/ui/scripts/live-tasks.js', import.meta.url), 'utf8');
+  const document = { createElement: element, getElementById: (id) => id === 'live-tasks-list' ? list : null };
+  vm.runInNewContext(ui + '\nliveTasksState = data; renderLiveTasksCard();', {
+    document, createChatLoader() {}, currentConfig: { language },
+    activeConversationId: '', isConversationUnbound: false, data: { available: true, ...data },
+  });
+  return list.parts;
+}
+
+test('activity renders a literal title and its time as separate, copyable text', () => {
+  const title = '<b>Ctrl+1</b> ' + 'very long title '.repeat(12).trim();
+  const [item] = renderActivity({ recent: [{ title, timeLabel: '1分钟' }] });
+  const top = item.parts[0];
+  const label = top.parts[0].parts[1];
+  assert.equal(label.className, 'cd-live-title');
+  assert.equal(label.textContent, title);
+  assert.equal(label.title, title, 'the full title stays accessible behind CSS ellipsis');
+  assert.equal(top.parts.at(-1).parts[0].className, 'cd-live-elapsed');
+  assert.equal(top.textContent, title + ' 1分钟');
+});
+
+test('activity displays Running for missing and generic steps, and keeps explicit first-token and cancelling tags', () => {
+  const running = [
+    { activity: null },
+    { activity: {} },
+    { activity: { kind: 'running' } },
+    { activity: { kind: 'waiting_ttft' } },
+    { activity: { kind: 'running' }, runState: 'RUN_STATE_CANCELLING' },
+  ];
+  const labels = (lang) => renderActivity({ running }, lang).map((item) => item.parts[1].parts[1].textContent);
+  assert.deepEqual(labels('zh-CN'), ['运行中', '运行中', '运行中', '等待首字', '停止中']);
+  assert.deepEqual(labels('en'), ['Running', 'Running', 'Running', 'Waiting for first token', 'Stopping']);
 });
 
 test('getLiveTasksApi queries ConversationService and tail GetCascadeTrajectorySteps for step activity details', async () => {
@@ -160,6 +278,7 @@ test('getLiveTasksApi queries ConversationService and tail GetCascadeTrajectoryS
   assert.equal(res.source, 'conversation_service');
   assert.equal(res.running.length, 1);
   assert.equal(res.running[0].title, 'Refactor Studio Sidecar');
+  assert.equal(res.sideQuestionConvoId, '', 'global activity does not identify the viewed conversation');
   assert.equal(res.running[0].subagentCount, 2);
   assert.equal(res.running[0].activeSubagentCount, 1);
   assert.equal(res.running[0].stepCount, 250);
@@ -658,7 +777,7 @@ function sidecarPollFixture(t) {
     GetCascadeTrajectorySteps: () => ({
       steps: [{ type: 'CORTEX_STEP_TYPE_VIEW_FILE', status: 'CORTEX_STEP_STATUS_RUNNING', viewFile: { absolutePathUri: 'file:///src/a.js' } }],
     }),
-    GetCascadeTrajectoryGeneratorMetadata: () => ({ generatorMetadata: [{ chatModel: { usage: { inputTokens: 12 } } }] }),
+    GetCascadeTrajectoryGeneratorMetadata: () => ({ generatorMetadata: [{ stepIndices: [summary.stepCount - 1], chatModel: { usage: { inputTokens: 12 } } }] }),
   };
   const fetchFn = async (url, init) => {
     const method = url.split('/').pop();
@@ -675,6 +794,162 @@ function sidecarPollFixture(t) {
   const count = (method) => calls.filter((c) => c.method === method).length;
   return { calls, count, data, opts, inspect, live, summary };
 }
+
+test('ListConversations times out once per host, permits fresh probes and retries after cooldown', async (t) => {
+  const { callConversationService } = await import('../sidecars/studio/server/host-services.mjs');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const env = { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9001', ANTIGRAVITY_CSRF_TOKEN: 'one' };
+  let calls = 0;
+  let signal;
+  let available = false;
+  const fetchFn = async (_url, init) => {
+    calls++;
+    if (available) return { ok: true, json: async () => ({ conversations: [] }) };
+    signal = init.signal;
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  };
+  const list = (body = {}, options) => callConversationService('ListConversations', body, { env, fetchFn, ...options });
+  const first = list();
+  const concurrent = list();
+  await Promise.resolve();
+  t.mock.timers.tick(4000);
+  assert.equal(signal.aborted, true);
+  for (const result of await Promise.all([first, concurrent])) assert.equal(result.reason, 'timeout');
+  assert.equal((await list()).reason, 'timeout', 'repeated identical root request hits failure cooldown immediately');
+  assert.equal(calls, 1);
+
+  available = true;
+  assert.equal((await list({}, { env: { ...env, ANTIGRAVITY_CSRF_TOKEN: 'two' } })).ok, true);
+  assert.equal((await list({}, { env: { ...env, ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9002' } })).ok, true);
+  t.mock.timers.tick(29_999);
+  assert.equal((await list()).ok, false);
+  t.mock.timers.tick(1);
+  assert.equal((await list()).ok, true);
+  assert.equal(calls, 4);
+
+  available = false;
+  const failing = list();
+  await Promise.resolve();
+  t.mock.timers.tick(4000);
+  assert.equal((await failing).reason, 'timeout');
+  available = true;
+  assert.equal((await list({}, { fresh: true })).ok, true);
+  assert.equal((await list()).ok, true, 'a successful fresh probe clears cooldown');
+  assert.equal(calls, 7);
+});
+
+test('live tasks use summaries during list failure and cooldown, including child workers and step details', async (t) => {
+  const { calls, data, live } = sidecarPollFixture(t);
+  const time = (seconds) => ({ seconds, nanos: 0 });
+  data.GetAllCascadeTrajectories = () => ({
+    trajectorySummaries: {
+      old: { status: 1, lastModifiedTime: time(1) },
+      active: { status: 1, summary: 'Viewed idle chat', lastModifiedTime: time(2) },
+      newest: { status: 1, lastModifiedTime: time(4) },
+      newer: { status: 1, lastModifiedTime: time(3) },
+      parent: {
+        status: 1, hasRunningSubagents: true, stepCount: 32, annotations: {
+          title: 'Background chat', sideQuestionCascadeIds: ['btw'], sideQuestionTitles: { draft: 'Closed question' },
+        },
+      },
+      worker: {
+        status: 2, stepCount: 3, trajectoryMetadata: {
+          parentConversationId: 'parent', subagentSpec: { typeName: 'worker' }, agentScript: { name: 'review' },
+        },
+      },
+      child: { status: 1, annotations: { title: 'Finished helper' }, trajectoryMetadata: { parentConversationId: 'parent' } },
+      orphan: { status: 2, trajectoryMetadata: { subagentSpec: { role: 'Helper' } } },
+      btw: { status: 2, trajectoryMetadata: { parentConversationId: 'parent' } },
+      draft: { status: 1, lastModifiedTime: time(99) },
+    },
+  });
+  const originalList = data.ListConversations;
+  data.ListConversations = () => { throw new Error('unavailable'); };
+  for (let poll = 0; poll < 2; poll++) {
+    const res = await live();
+    assert.equal(res.available, true);
+    assert.equal(res.source, 'language_server');
+    assert.deepEqual(res.running.map((item) => [item.id, item.isSideQuestion]), [['parent', false], ['btw', true]]);
+    assert.deepEqual(res.recent.map((item) => item.id), ['active', 'newest', 'newer']);
+    assert.equal(res.totalCount, 5);
+    const [parent] = res.running;
+    assert.equal(parent.title, 'Background chat');
+    assert.equal(parent.activity.kind, 'reading_file');
+    assert.equal(parent.activeSubagentCount, 1);
+    assert.equal(parent.subagentCount, 2);
+    assert.deepEqual(parent.subagents.map((child) => [child.id, child.title, child.kind, child.state]), [
+      ['worker', '@review', 'swarm', 'running'],
+      ['child', 'Finished helper', 'subagent', 'done'],
+    ]);
+  }
+  assert.deepEqual(calls.filter((c) => c.method === 'ListConversations').map((c) => c.body), [
+    { pageSize: 30, includeArchived: false },
+  ]);
+  assert.deepEqual(calls.find((c) => c.method === 'GetCascadeTrajectorySteps').body, { cascadeId: 'parent', stepOffset: 16 });
+  data.ListConversations = originalList;
+  t.mock.timers.tick(30_001);
+  assert.equal((await live()).source, 'conversation_service');
+});
+
+test('live tasks merge all running roots beyond the first page and use summaries for failed or empty child lists', async (t) => {
+  const { data, live } = sidecarPollFixture(t);
+  const root = (id, runState = 'RUN_STATE_IDLE') => ({ id, state: { runState } });
+  data.ListConversations = ({ parentConversationId }) => {
+    if (parentConversationId === 'active') return { conversations: [] };
+    if (parentConversationId === 'running-elsewhere') throw new Error('child list failed');
+    if (parentConversationId) return { conversations: [] };
+    return { conversations: [root('active'), root('cancelling', 'RUN_STATE_CANCELLING'), root('worker'), root('flagged-btw'),
+      ...Array.from({ length: 26 }, (_, i) => root('idle-' + i))] };
+  };
+  data.GetAllCascadeTrajectories = () => ({
+    trajectorySummaries: {
+      active: { status: 1, hasActiveChildren: true, annotations: { sideQuestionTitles: { 'flagged-btw': 'Closed question' } } },
+      cancelling: { status: 2 },
+      'running-elsewhere': { status: 'CASCADE_RUN_STATUS_RUNNING' },
+      'not-fully-idle': { status: 1, notFullyIdle: true },
+      worker: { status: 2, trajectoryMetadata: { parentConversationId: 'active' } },
+      helper: { status: 'CASCADE_RUN_STATUS_CANCELLING', trajectoryMetadata: { parentConversationId: 'running-elsewhere' } },
+      'flagged-btw': { status: 1, trajectoryMetadata: { parentConversationId: 'active' } },
+    },
+  });
+  const res = await live();
+  assert.equal(res.source, 'conversation_service');
+  assert.deepEqual(res.running.map((item) => [item.id, item.runState, item.activeSubagentCount]), [
+    ['active', 'RUN_STATE_RUNNING', 1],
+    ['cancelling', 'RUN_STATE_CANCELLING', 0],
+    ['running-elsewhere', 'RUN_STATE_RUNNING', 1],
+    ['not-fully-idle', 'RUN_STATE_RUNNING', 0],
+  ]);
+  assert.deepEqual(res.recent.map((item) => item.id), ['idle-0', 'idle-1', 'idle-2']);
+  assert.deepEqual(res.running[0].subagents.map((item) => item.id), ['worker']);
+  assert.equal(res.running[2].subagents[0].state, 'cancelling');
+});
+
+test('live tasks use CDP only when both RPC indexes are unavailable', async (t) => {
+  const cdp = require('../src/cdp.js');
+  const readPorts = t.mock.method(cdp, 'readActivePorts', () => []);
+  let summaryAvailable = true;
+  const options = {
+    env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9001', ANTIGRAVITY_CSRF_TOKEN: 'one' },
+    unbound: true, conversationId: 'stale-id',
+    fetchFn: async (url) => url.endsWith('/GetAllCascadeTrajectories') && summaryAvailable
+      ? { ok: true, json: async () => ({ trajectorySummaries: {} }) }
+      : { ok: false, status: 503 },
+  };
+  const empty = await studioMain.getLiveTasksApi(options);
+  assert.equal(empty.available, true);
+  assert.equal(empty.source, 'language_server');
+  assert.equal(empty.sideQuestionConvoId, '');
+  assert.deepEqual(empty.sideQuestions, []);
+  assert.equal(readPorts.mock.callCount(), 0);
+  summaryAvailable = false;
+  const unavailable = await studioMain.getLiveTasksApi(options);
+  assert.equal(unavailable.available, false);
+  assert.equal(unavailable.source, 'none');
+  assert.equal(readPorts.mock.callCount(), 1);
+});
 
 test('sidecar polling shares index reads across endpoints, and reuses only unchanged derived details', async (t) => {
   const { count, opts, inspect, live, summary } = sidecarPollFixture(t);
@@ -804,4 +1079,367 @@ test('sidecar polling never pins missing versions or an empty child list', async
   await inspect();
   await inspect();
   assert.equal(count('GetCascadeTrajectoryGeneratorMetadata'), 2, 'no summary for requested id: retry instead of caching');
+});
+
+test('Sidecar inspector drops pre-compact tokens and groups when an exact tail checkpoint is observed', async (t) => {
+  const { calls, count, data, inspect, summary } = sidecarPollFixture(t);
+  summary.stepCount = 50;
+  const old = {
+    stepIndices: [49],
+    chatModel: { chatStartMetadata: { contextWindowMetadata: {
+      maxContextTokens: 512000, estimatedTokensUsed: 211000,
+      tokenBreakdown: { groups: [{ name: 'Tools', numTokens: 12000 }] },
+    } } },
+  };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  assert.equal((await inspect()).context.usedTokens, 211000);
+  assert.equal(count('GetCascadeTrajectorySteps'), 0, 'no unread tail is requested after an exactly measured step');
+
+  summary.stepCount = 51;
+  data.GetCascadeTrajectorySteps = () => ({ steps: [{ type: 'CORTEX_STEP_TYPE_CHECKPOINT', checkpoint: {} }] });
+  t.mock.timers.tick(6000);
+  let context = (await inspect()).context;
+  assert.equal(context.available, true);
+  assert.equal(context.usedTokens, 0);
+  assert.equal(context.maxTokens, 512000);
+  assert.deepEqual(context.segments, []);
+  assert.equal(calls.findLast(({ method }) => method === 'GetCascadeTrajectorySteps').body.stepOffset, 50);
+  await inspect();
+  assert.equal(count('GetCascadeTrajectorySteps'), 1, 'read cache covers unchanged polls');
+
+  summary.stepCount = 52;
+  data.GetCascadeTrajectorySteps = () => ({ steps: [
+    { step: { case: 'checkpoint' }, metadata: { sourceTrajectoryStepInfo: { stepIndex: 50 } } },
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { text: 'next question' } },
+  ] });
+  t.mock.timers.tick(6000);
+  assert.equal((await inspect()).context.usedTokens, 0, 'pending input never restores the old measured total');
+
+  summary.stepCount = 53;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    old, { stepIndices: [52], chatModel: { usage: { inputTokens: 300, outputTokens: 40 } } },
+  ] });
+  t.mock.timers.tick(6000);
+  context = (await inspect()).context;
+  assert.equal(context.usedTokens, 340);
+  assert.equal(context.maxTokens, 512000, 'usage-only call retains known context capacity');
+  assert.deepEqual(context.segments.map(({ key }) => key), ['messages'], 'no old groups after a usage-only call');
+
+  summary.stepCount = 54;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    old, { stepIndices: [53], chatModel: { chatStartMetadata: { contextWindowMetadata: {
+      estimatedTokensUsed: 400, maxContextTokens: 256000,
+    } } } },
+  ] });
+  t.mock.timers.tick(6000);
+  const previousTailCalls = count('GetCascadeTrajectorySteps');
+  assert.equal((await inspect()).context.usedTokens, 400);
+  assert.equal(count('GetCascadeTrajectorySteps'), previousTailCalls, 'fresh exact breakdown bypasses the tail');
+
+  // A probe that fails on a later revision must not bring a *known* pre-compact
+  // snapshot back even if the old record is the only generator returned.
+  summary.stepCount = 130;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  data.GetCascadeTrajectorySteps = () => { throw new Error('temporary tail read failure'); };
+  t.mock.timers.tick(6000);
+  context = (await inspect()).context;
+  assert.equal(context.usedTokens, 0);
+  assert.deepEqual(context.segments, []);
+  assert.equal(calls.findLast(({ method }) => method === 'GetCascadeTrajectorySteps').body.stepOffset, 66);
+});
+
+test('Sidecar does not publish a pre-compact snapshot across an unverified long gap', async (t) => {
+  const { count, data, inspect, summary } = sidecarPollFixture(t);
+  summary.stepCount = 140;
+  const old = { stepIndices: [49], chatModel: { chatStartMetadata: { contextWindowMetadata: {
+    maxContextTokens: 512000, estimatedTokensUsed: 211000,
+    tokenBreakdown: { groups: [{ name: 'Tools', numTokens: 9000 }] },
+  } } } };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  data.GetCascadeTrajectorySteps = ({ stepOffset }) => {
+    assert.ok(stepOffset === 76 || stepOffset === 77);
+    return { steps: [{ type: 'CORTEX_STEP_TYPE_USER_INPUT' }] };
+  };
+  let result = (await inspect()).context;
+  assert.equal(result.available, false, 'the old aggregate does not prove the unread gap lacked a checkpoint');
+  assert.equal(count('GetCascadeTrajectorySteps'), 1);
+
+  summary.stepCount = 141;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    old, { chatModel: { usage: { inputTokens: 390 }, chatStartMetadata: { checkpointIndex: 50 } } },
+  ] });
+  t.mock.timers.tick(6000);
+  result = (await inspect()).context;
+  assert.equal(result.available, true);
+  assert.equal(result.usedTokens, 390, 'an unindexed model call can name the post-compact checkpoint');
+  assert.equal(result.maxTokens, 512000);
+  assert.deepEqual(result.segments.map(({ key }) => key), ['messages']);
+});
+
+test('Sidecar uses explicit checkpoint metadata when generator rows have no step indices', () => {
+  const old = { chatModel: { chatStartMetadata: { checkpointIndex: 10, contextWindowMetadata: {
+    maxContextTokens: 512000, estimatedTokensUsed: 211000,
+  } } } };
+  const fresh = { chatModel: { usage: { inputTokens: 390 }, chatStartMetadata: { checkpointIndex: 50 } } };
+  assert.equal(studioMain.extractContextBreakdownFromGm([old], { checkpointStep: 50 }).usedTokens, 0);
+  const context = studioMain.extractContextBreakdownFromGm([old, fresh]);
+  assert.equal(context.usedTokens, 390);
+  assert.equal(context.maxTokens, 512000);
+
+  const repeated = { stepIndices: [53], chatModel: {
+    usage: { inputTokens: 470 }, chatStartMetadata: old.chatModel.chatStartMetadata,
+  } };
+  const afterRepeat = studioMain.extractContextBreakdownFromGm([old, repeated], { checkpointStep: 50 });
+  assert.equal(afterRepeat.usedTokens, 470, 'new usage survives a repeated old context window');
+  assert.equal(afterRepeat.maxTokens, 512000);
+});
+
+
+test('indexless GM verifies the bounded tail and repeated failures retain a known checkpoint for retry', async (t) => {
+  const { calls, data, inspect, summary } = sidecarPollFixture(t);
+  const old = { chatModel: { chatStartMetadata: { contextWindowMetadata: {
+    maxContextTokens: 512000, estimatedTokensUsed: 88000,
+  } } } };
+  summary.stepCount = 2;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  data.GetCascadeTrajectorySteps = () => ({ steps: [{}, { type: 'CORTEX_STEP_TYPE_CHECKPOINT' }] });
+  let context = (await inspect()).context;
+  assert.deepEqual([context.usedTokens, context.maxTokens], [0, 512000]);
+  assert.equal(calls.findLast(c => c.method === 'GetCascadeTrajectorySteps').body.stepOffset, 0);
+  summary.stepCount = 3;
+  t.mock.timers.tick(6000);
+  data.GetCascadeTrajectoryGeneratorMetadata = () => { throw new Error('unavailable'); };
+  for (let i = 0; i < 2; i++) {
+    context = (await inspect()).context;
+    assert.deepEqual([context.usedTokens, context.maxTokens], [0, 512000]);
+    t.mock.timers.tick(1001);
+  }
+  data.GetCascadeTrajectorySteps = () => { throw new Error('tail unavailable'); };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  assert.deepEqual([(await inspect()).context.usedTokens, (await inspect()).context.maxTokens], [0, 512000]);
+});
+
+test('a later indexed call cannot revive a repeated unanchored chat-start window', async (t) => {
+  const { data, inspect, summary } = sidecarPollFixture(t);
+  const header = { checkpointIndex: -1, contextWindowMetadata: {
+    maxContextTokens: 300000, estimatedTokensUsed: 88000, tokenBreakdown: { groups: [
+      { type: 7, name: 'Chat', numTokens: 88000, children: [{ name: '0: VIEW_FILE', numTokens: 88000 }] },
+    ] },
+  } };
+  summary.stepCount = 4;
+  data.GetCascadeTrajectorySteps = ({ stepOffset }) => {
+    assert.equal(stepOffset, 1);
+    return { steps: [{ type: 'CORTEX_STEP_TYPE_CHECKPOINT' }, {}, {}] };
+  };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    { stepIndices: [0], chatModel: { chatStartMetadata: header } },
+    { stepIndices: [3], chatModel: { chatStartMetadata: header, usage: { inputTokens: 900, outputTokens: 10 } } },
+  ] });
+  const context = (await inspect()).context;
+  assert.deepEqual([context.usedTokens, context.maxTokens], [910, 300000]);
+  assert.deepEqual(context.segments.map(s => [s.key, s.tokens, s.childCount]), [['messages', 910, 0]]);
+});
+
+
+test('a newly confirmed checkpoint resets cached context even before the first new GM measurement', async (t) => {
+  const { data, inspect, summary } = sidecarPollFixture(t);
+  summary.stepCount = 1;
+  const old = { stepIndices: [0], chatModel: { chatStartMetadata: { contextWindowMetadata: {
+    estimatedTokensUsed: 88000, maxContextTokens: 512000,
+  } } } };
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [old] });
+  assert.equal((await inspect()).context.usedTokens, 88000);
+  summary.stepCount = 2;
+  t.mock.timers.tick(6000);
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [] });
+  data.GetCascadeTrajectorySteps = () => ({ steps: [{ type: 'CORTEX_STEP_TYPE_CHECKPOINT' }] });
+  const next = await inspect();
+  assert.equal(next.contextEmpty, false);
+  assert.deepEqual([next.context.usedTokens, next.context.maxTokens, next.context.segments], [0, 512000, []]);
+  const shell = { chatModel: { chatStartMetadata: { checkpointIndex: 1, contextWindowMetadata: { maxContextTokens: 512000 } } } };
+  assert.equal(studioMain.extractContextBreakdownFromGm([old, shell]).usedTokens, 0,
+    'a capacity-only shell cannot supply usage, but its explicit checkpoint is authoritative');
+});
+
+
+test('an old header checkpoint cannot discard a current billed call across a long unverified gap', async (t) => {
+  const { data, inspect, summary } = sidecarPollFixture(t);
+  summary.stepCount = 100;
+  data.GetCascadeTrajectoryGeneratorMetadata = () => ({ generatorMetadata: [
+    { stepIndices: [99], chatModel: { usage: { inputTokens: 490, outputTokens: 10 }, chatStartMetadata: {
+      checkpointIndex: 10, contextWindowMetadata: { maxContextTokens: 10000, estimatedTokensUsed: 8800 },
+    } } },
+  ] });
+  data.GetCascadeTrajectorySteps = () => ({ steps: Array.from({ length: 64 }, () => ({})) });
+  const context = (await inspect()).context;
+  assert.deepEqual([context.available, context.usedTokens, context.maxTokens], [true, 500, 10000]);
+});
+
+test('getLiveTasksApi promotes an idle HTTP summary parent when a child swarm worker summary is running', async () => {
+  const env = { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:44119', ANTIGRAVITY_CSRF_TOKEN: 'child-running-tok' };
+  const fetchFn = async (url) => {
+    const u = String(url);
+    if (u.includes('ListConversations')) {
+      return { ok: false, status: 504, json: async () => ({}) };
+    }
+    if (u.includes('GetAllCascadeTrajectories')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          trajectorySummaries: {
+            parent_idle: {
+              annotations: { title: 'Parent Chat' },
+              status: 'CASCADE_RUN_STATUS_IDLE',
+              stepCount: 40,
+              lastModifiedTime: '2026-12-07T07:56:00Z',
+              trajectoryMetadata: { rootConversationId: 'parent_idle' },
+            },
+            child_worker: {
+              status: 'CASCADE_RUN_STATUS_RUNNING',
+              stepCount: 12,
+              createdTime: '2026-12-07T07:55:00Z',
+              lastModifiedTime: '2026-12-07T07:56:10Z',
+              trajectoryMetadata: {
+                parentConversationId: 'parent_idle',
+                subagentSpec: { typeName: 'worker', role: 'Swarm Worker (menus-and-edit)' },
+                agentScript: { name: 'menus-and-edit' },
+              },
+            },
+          },
+        }),
+      };
+    }
+    if (u.includes('GetCascadeTrajectorySteps')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          steps: [
+            { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE' },
+            { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: { response: 'Delegated to worker.' } },
+          ],
+        }),
+      };
+    }
+    throw new Error('Unexpected URL: ' + u);
+  };
+
+  const res = await studioMain.getLiveTasksApi({
+    env,
+    fetchFn,
+    allowCdpFallback: false,
+    conversationId: 'other_chat',
+  });
+  assert.equal(res.source, 'language_server');
+  assert.equal(res.running.length, 1);
+  assert.equal(res.running[0].id, 'parent_idle');
+  assert.equal(res.running[0].runState, 'RUN_STATE_RUNNING');
+  assert.equal(res.running[0].subagentCount, 1);
+  assert.equal(res.running[0].activeSubagentCount, 1);
+  assert.equal(res.running[0].activity?.kind, 'subagent');
+  assert.equal(res.running[0].activity?.detail, '@menus-and-edit');
+});
+
+test('getLiveTasksApi never pins waiting_ttft or streaming PLANNER_RESPONSE in 30s detail cache when summary signature stays frozen', async (t) => {
+  const { count, data, live } = sidecarPollFixture(t);
+  // Simulate live Antigravity behavior: stepCount, lastModifiedTime, and status stay identical
+  // while a single PLANNER_RESPONSE transitions PENDING -> GENERATING (thinking) -> GENERATING (responding).
+  data.GetCascadeTrajectorySteps = () => ({
+    steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_PENDING', plannerResponse: {} }],
+  });
+  let res = await live();
+  assert.equal(res.running[0].activity?.kind, 'waiting_ttft');
+  assert.equal(count('GetCascadeTrajectorySteps'), 1);
+
+  // Immediately on the next poll (even within 1s, same summary version), waiting_ttft must NOT be served from cache.
+  data.GetCascadeTrajectorySteps = () => ({
+    steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_GENERATING', plannerResponse: { thinking: '' } }],
+  });
+  res = await live();
+  assert.equal(res.running[0].activity?.kind, 'thinking');
+  assert.equal(res.running[0].activity?.detail, '');
+  assert.equal(count('GetCascadeTrajectorySteps'), 2);
+
+  // Blank thinking (no detail yet) is also uncached so the first thought snippet renders immediately.
+  data.GetCascadeTrajectorySteps = () => ({
+    steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_GENERATING', plannerResponse: { thinking: 'Checking cache policy' } }],
+  });
+  res = await live();
+  assert.equal(res.running[0].activity?.kind, 'thinking');
+  assert.equal(res.running[0].activity?.detail, 'Checking cache policy');
+  assert.equal(count('GetCascadeTrajectorySteps'), 3);
+
+  // Streaming thinking/responding uses a bounded 1.5s TTL (not 30s), so it transitions promptly once 1.5s passes.
+  data.GetCascadeTrajectorySteps = () => ({
+    steps: [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_GENERATING', plannerResponse: { response: 'Here is the fix.' } }],
+  });
+  res = await live();
+  assert.equal(res.running[0].activity?.kind, 'thinking', 'within 1.5s streaming TTL, concurrent polls coalesce');
+  assert.equal(count('GetCascadeTrajectorySteps'), 3);
+
+  t.mock.timers.tick(1501);
+  res = await live();
+  assert.equal(res.running[0].activity?.kind, 'responding');
+  assert.equal(res.running[0].activity?.detail, 'Here is the fix.');
+  assert.equal(count('GetCascadeTrajectorySteps'), 4);
+});
+
+test('getLiveTasksApi({ fresh: true }) bypasses positive caches while still respecting ListConversations failure cooldown', async (t) => {
+  const { count, data, opts } = sidecarPollFixture(t);
+  data.ListConversations = () => { throw new Error('rpc_unimplemented'); };
+  let res = await studioMain.getLiveTasksApi({ ...opts, allowCdpFallback: false });
+  assert.equal(res.source, 'language_server');
+  assert.equal(count('ListConversations'), 1);
+  assert.equal(count('GetAllCascadeTrajectories'), 1);
+  assert.equal(count('GetCascadeTrajectorySteps'), 1);
+
+  // Immediate fresh read bypasses GetAllCascadeTrajectories & readActivity positive caches,
+  // but must NOT hammer a failed ListConversations during its 30s failure cooldown.
+  res = await studioMain.getLiveTasksApi({ ...opts, allowCdpFallback: false, fresh: true });
+  assert.equal(res.source, 'language_server');
+  assert.equal(count('ListConversations'), 1, 'failed ListConversations stays in cooldown even on fresh live-tasks');
+  assert.equal(count('GetAllCascadeTrajectories'), 2, 'fresh read bypasses 3s index cache');
+  assert.equal(count('GetCascadeTrajectorySteps'), 2, 'fresh read bypasses activity cache');
+});
+
+test('per-parent child ListConversations failure cooldown does not poison root ListConversations', async (t) => {
+  const { callConversationService } = await import('../sidecars/studio/server/host-services.mjs');
+  t.mock.timers.enable({ apis: ['Date'] });
+  const seenBodies = [];
+  const env = { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9199', ANTIGRAVITY_CSRF_TOKEN: 'scope-tok' };
+  const fetchFn = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    seenBodies.push(body);
+    if (body.parentConversationId === 'child-parent-1') {
+      return { ok: false, status: 503 };
+    }
+    return { ok: true, json: async () => ({ conversations: [{ id: 'root-1' }] }) };
+  };
+
+  const childFail = await callConversationService(
+    'ListConversations',
+    { pageSize: 30, parentConversationId: 'child-parent-1', includeArchived: false },
+    { env, fetchFn, fresh: true, respectFailureCooldown: true }
+  );
+  assert.equal(childFail.ok, false);
+  assert.equal(childFail.reason, 'http_503');
+
+  // Root list must still succeed immediately instead of inheriting child-parent-1's 30s cooldown
+  const rootOk = await callConversationService(
+    'ListConversations',
+    { pageSize: 30, includeArchived: false },
+    { env, fetchFn, fresh: true, respectFailureCooldown: true }
+  );
+  assert.equal(rootOk.ok, true);
+  assert.equal(rootOk.data.conversations[0].id, 'root-1');
+
+  // Same failing child request stays in cooldown without hitting fetch again
+  const childCooldown = await callConversationService(
+    'ListConversations',
+    { pageSize: 30, parentConversationId: 'child-parent-1', includeArchived: false },
+    { env, fetchFn, fresh: true, respectFailureCooldown: true }
+  );
+  assert.equal(childCooldown.ok, false);
+  assert.equal(seenBodies.length, 2);
 });

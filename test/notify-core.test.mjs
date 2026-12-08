@@ -148,13 +148,149 @@ test('notifyCore.readTranscriptTailSummary computes turn duration, strips code b
     fs.writeFileSync(largeFile, largeLines.join('\n') + '\n', 'utf8');
 
     const largeRes = notifyCore.readTranscriptTailSummary(largeFile, { maxBytes: 4096, nowMs, maxSummaryLen: 120 });
-    assert.equal(largeRes.durationSec, null);
+    assert.equal(largeRes.durationSec, 650); // Whole-log span, not just the visible tail.
     assert.equal(largeRes.truncatedBeforeUserInput, true);
     assert.ok(largeRes.summary.includes('第一段总览说明'));
     assert.ok(largeRes.summary.includes('最后结论'));
     assert.ok(largeRes.summary.length <= 122);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+function notificationFixture(overrides = {}) {
+  return notifyCore.sanitizeNotifyConfig({
+    enabled: true, channel: 'webhook', minDurationSec: 15,
+    channels: { webhook: { webhookUrl: 'http://127.0.0.1/' } }, ...overrides,
+  });
+}
+
+test('child suppression migrates enabled, accepts only boolean false, and survives partial config saves', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notify-config-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.equal(notifyCore.readNotifyConfig(dir).suppressChildNotifications, true);
+  fs.writeFileSync(path.join(dir, 'notify.json'), '{"minDurationSec":42}');
+  const migrated = notifyCore.readNotifyConfig(dir);
+  assert.equal(migrated.minDurationSec, 42);
+  assert.equal(migrated.suppressChildNotifications, true);
+  assert.equal(notifyCore.sanitizeNotifyConfig({ suppressChildNotifications: 'false' }).suppressChildNotifications, true);
+  notifyCore.writeNotifyConfig(dir, { suppressChildNotifications: false });
+  notifyCore.writeNotifyConfig(dir, { cooldownSec: 17 });
+  assert.equal(notifyCore.readNotifyConfig(dir).suppressChildNotifications, false);
+});
+
+test('hook owner metadata distinguishes invoke_subagent, swarm and browser; opt-in labels all three', () => {
+  const cfg = notificationFixture();
+  for (const [kind, fields, tag] of [
+    ['subagent', { parentConversationId: 'main' }, '[Subagent]'],
+    ['subagent', { nesting_depth: '1' }, '[Subagent]'],
+    ['subagent', { agentType: 'invoke_subagent' }, '[Subagent]'],
+    ['swarm', { trajectoryMetadata: { subagentSpec: { typeName: 'worker' } } }, '[Swarm]'],
+    ['swarm', { metadata: { agentRole: 'Swarm Worker (editor)' } }, '[Swarm]'],
+    ['browser', { trajectoryMetadata: { subagentSpec: { typeName: 'browser' } } }, '[Browser]'],
+  ]) {
+    const payload = { conversationId: 'this-child', terminationReason: 'ERROR', ...fields };
+    assert.equal(notifyCore.classifyNotificationSession(payload), kind);
+    assert.equal(notifyCore.shouldSendNotification(payload, cfg, {}, 10_000, 100).reason, 'child_session');
+    const allow = { ...cfg, suppressChildNotifications: false };
+    assert.equal(notifyCore.shouldSendNotification(payload, allow, {}, 10_000, 100).send, true);
+    assert.ok(notifyCore.buildNotificationMessage(payload, {}, allow).title.includes(tag));
+  }
+  assert.equal(notifyCore.classifyNotificationSession({ nestingDepth: 2 }, 'browser'), 'browser');
+  assert.equal(notifyCore.classifyNotificationSession({ nestingDepth: 0 }, 'browser'), 'main');
+  for (const metadata of [
+    { sessionKind: 'main', agentRole: 'subagent' },
+    { trajectoryMetadata: { subagentSpec: { typeName: 'worker' } }, metadata: { nestingDepth: 0 } },
+    { parentConversationId: 'other', metadata: { sessionKind: 'root' } },
+    { sessionKind: 'swarm' }, // The coordinator isn't necessarily a worker.
+    { conversationId: 'me', metadata: { conversationId: 'other', trajectoryMetadata: { nestingDepth: 2 } } },
+  ]) assert.equal(notifyCore.classifyNotificationSession(metadata), 'main');
+});
+
+test('main sessions are not inferred from missing prompts, tool calls, prose, titles, or fork IDs', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notify-main-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'record.jsonl');
+  fs.writeFileSync(log, [
+    { type: 'SYSTEM_MESSAGE', content: 'You are a Swarm Worker (example)' },
+    { type: 'TOOL_CALL', toolName: 'invoke_subagent', metadata: { subagentSpec: { typeName: 'browser' } } },
+    { type: 'TOOL_RESULT', parentConversationId: 'main', content: { agentRole: 'subagent' } },
+    { type: 'SESSION_METADATA', conversationId: 'other', nestingDepth: 2 },
+    { type: 'PLANNER_RESPONSE', content: 'I invoked /swarm and the browser.' },
+  ].map((e) => JSON.stringify(e)).join('\n'));
+  const info = notifyCore.readTranscriptTailSummary(log, { conversationId: 'main' });
+  const payload = { conversationId: 'main', parentConversationId: 'main', nestingDepth: true,
+    lastUserInput: '/swarm please use browser and invoke_subagent', forkParentConversationId: 'origin',
+    annotations: { title: '@worker' }, toolName: 'invoke_subagent' };
+  assert.equal(info.lastUserInputFromTranscript, '');
+  assert.equal(info.sessionKind, 'main');
+  assert.equal(notifyCore.classifyNotificationSession(payload, info.sessionKind), 'main');
+  assert.equal(notifyCore.shouldSendNotification(payload, notificationFixture(), {}, 10_000, 80, info.sessionKind).send, true);
+  assert.doesNotMatch(notifyCore.buildNotificationMessage(payload, info).title, /Subagent|Swarm|Browser/);
+});
+
+test('bounded head/tail classification and duration do not mistake a short tail for a short run', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notify-tail-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'record.jsonl');
+  const stamp = (ms) => new Date(Date.UTC(2020, 0, 1) + ms).toISOString();
+  const opts = { nowMs: Date.parse(stamp(100_000)), maxBytes: 1024 };
+  const summary = (entries) => {
+    fs.writeFileSync(log, entries.map((e) => JSON.stringify(e)).join('\n'));
+    return notifyCore.readTranscriptTailSummary(log, opts);
+  };
+  const header = { type: 'SYSTEM_MESSAGE', trajectory_metadata: { subagent_spec: { type_name: 'browser' } },
+    created_at: stamp(0) };
+  const reply = { type: 'PLANNER_RESPONSE', content: 'done', created_at: stamp(65_000) };
+  const long = summary([header, { type: 'TOOL_RESULT', content: 'x'.repeat(20_000) }, reply]);
+  assert.equal(long.sessionKind, 'browser'); // Metadata is in the head, outside the tail.
+  assert.equal(long.durationSec, 65);
+  assert.equal(long.summary, 'done');
+  const allow = notificationFixture({ suppressChildNotifications: false });
+  assert.equal(notifyCore.shouldSendNotification({}, allow, {}, opts.nowMs, long.durationSec, long.sessionKind).send, true);
+  const short = summary([header, { ...reply, created_at: stamp(14_900) }]);
+  assert.equal(short.durationSec, 14);
+  assert.equal(notifyCore.shouldSendNotification({}, allow, {}, opts.nowMs, short.durationSec, short.sessionKind).reason, 'below_min_duration');
+  assert.equal(summary([header, { ...reply, created_at: stamp(0) }]).durationSec, 0);
+  // The first row is oversized and the old reply predates the file birth time.
+  assert.equal(summary([{ ...header, content: 'x'.repeat(20_000) }, reply]).durationSec, null);
+  const noTimes = [{ type: 'SYSTEM_MESSAGE' }, { type: 'PLANNER_RESPONSE', content: 'done' }];
+  summary(noTimes);
+  const created = fs.statSync(log).birthtimeMs;
+  if (created > 0) {
+    fs.utimesSync(log, (created + 6000) / 1000, (created + 6000) / 1000);
+    const fromFile = notifyCore.readTranscriptTailSummary(log, { nowMs: created + 10_000 });
+    // The filesystem can round mtime down by a fraction of a millisecond.
+    assert.ok(fromFile.durationSec >= 5 && fromFile.durationSec <= 6);
+  }
+  assert.equal(notifyCore.readTranscriptTailSummary(path.join(dir, 'absent')).durationSec, null);
+});
+
+test('damaged log boundaries, inconsistent clocks and single-write file copies do not fabricate short turns', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notify-clocks-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'session.jsonl');
+  const base = Date.UTC(2020, 5, 10);
+  const step = (type, seconds) => JSON.stringify({ type, created_at: new Date(base + seconds * 1000).toISOString() });
+  const run = (rows) => {
+    fs.writeFileSync(log, rows.join('\n'));
+    return notifyCore.readTranscriptTailSummary(log, { nowMs: base + 1000_000 }).durationSec;
+  };
+  for (const rows of [
+    ['{"broken":', step('TOOL_RESULT', 550), step('PLANNER_RESPONSE', 551)],
+    [step('SYSTEM_MESSAGE', 0), step('PLANNER_RESPONSE', 1), 'not json'],
+    [step('SYSTEM_MESSAGE', 0), step('TOOL_RESULT', 600), step('PLANNER_RESPONSE', 1)],
+    [step('SYSTEM_MESSAGE', 0), step('TOOL_RESULT', 2000), step('PLANNER_RESPONSE', 1)],
+    [step('SYSTEM_MESSAGE', 50), step('PLANNER_RESPONSE', 2)],
+    [step('PLANNER_RESPONSE', 1)],
+  ]) assert.equal(run(rows), null);
+
+  assert.equal(run([step('USER_INPUT', 0), step('CORTEX_STEP_TYPE_USER_INPUT', 998), step('PLANNER_RESPONSE', 999)]), 2);
+  fs.writeFileSync(log, '{}\n{}');
+  const birth = fs.statSync(log).birthtimeMs;
+  if (birth > 0) {
+    fs.utimesSync(log, birth / 1000, birth / 1000);
+    assert.equal(notifyCore.readTranscriptTailSummary(log, { nowMs: birth + 10_000 }).durationSec, null);
   }
 });
 
@@ -191,7 +327,7 @@ test('notifyCore.shouldSendNotification enforces filtering, error bypass, null d
     notifyCore.shouldSendNotification({ terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, baseCfg, {}, now, 8).reason,
     'below_min_duration'
   );
-  // durationSec === null (truncated large file) should still notify
+  // Truly unknown duration (e.g. unavailable transcript) still permits a main notification.
   assert.equal(
     notifyCore.shouldSendNotification({ terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, baseCfg, {}, now, null).send,
     true
@@ -461,6 +597,36 @@ test('notify.json isolates secrets from config.json & renderer injection, and St
       assert.equal(received[0].auth, 'Bearer unit-test');
       assert.ok(received[0].body.title.includes('[studio-repo]'));
       assert.ok(received[0].body.body.includes('全部测试通过'));
+
+      // Child error/idle events must leave no delivery or cooldown footprint.
+      const runStop = (payload) => {
+        const hook = spawnSync(process.execPath, [path.join(ROOT_DIR, 'scripts', 'notify-stop.mjs')], {
+          input: JSON.stringify(payload), encoding: 'utf8',
+          env: { ...process.env, AGY_CLAUDE_STUDIO_NOTIFY_DATA_DIR: tmpDir },
+        });
+        assert.equal(hook.status, 0);
+        assert.equal(hook.stdout, '{}\n');
+        assert.equal(hook.stderr, '');
+      };
+      const child = { fullyIdle: true, transcript_path: transcriptPath };
+      for (const [typeName, tag] of [['invoke_subagent', '[Subagent]'], ['worker', '[Swarm]'], ['browser', '[Browser]']]) {
+        fs.writeFileSync(transcriptPath, [
+          { type: 'SESSION_METADATA', trajectoryMetadata: { subagentSpec: { typeName } }, created_at: new Date(now - 25000).toISOString() },
+          { type: 'PLANNER_RESPONSE', content: 'done', created_at: new Date(now).toISOString() },
+        ].map((e) => JSON.stringify(e)).join('\n'));
+        notifyCore.writeNotifyConfig(tmpDir, { suppressChildNotifications: true });
+        runStop({ ...child, conversation_id: typeName, terminationReason: 'ERROR' });
+        assert.equal(notifyCore.readNotifyState(tmpDir).lastSentByConv[typeName], undefined);
+        notifyCore.writeNotifyConfig(tmpDir, { suppressChildNotifications: false });
+        const before = received.length;
+        runStop({ ...child, conversation_id: typeName });
+        const until = Date.now() + 5000;
+        while (received.length === before && Date.now() < until) await new Promise((r) => setTimeout(r, 40));
+        assert.equal(received.length, before + 1);
+        assert.ok(received[before].body.title.includes(tag));
+        assert.equal(received[before].body.conversationId, typeName);
+        assert.ok(notifyCore.readNotifyState(tmpDir).lastSentByConv[typeName] > 0);
+      }
     } finally {
       await new Promise((resolveClose) => server.close(resolveClose));
     }
@@ -549,4 +715,37 @@ test('notifyCore dataDir helpers reject non-string truthy inputs with TypeError'
     assert.throws(() => notifyCore.getNotifyStatePath(invalid), TypeError);
   }
   assert.equal(fs.existsSync(path.resolve('[object Object]')), false);
+});
+
+test('Stop summaries and duration use the current owner and do not inherit a reply from before its last input', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notify-owner-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'mixed.jsonl');
+  const base = Date.UTC(2020, 0, 1);
+  const input = (id, sec, content) => ({
+    type: 'USER_INPUT', conversationId: id, created_at: new Date(base + sec * 1000).toISOString(), content,
+  });
+  const reply = (id, content) => ({ type: 'PLANNER_RESPONSE', conversation_id: id, content });
+  const read = (rows) => {
+    fs.writeFileSync(file, rows.map((row) => JSON.stringify(row)).join('\n'));
+    return notifyCore.readTranscriptTailSummary(file, { conversationId: 'main', nowMs: base + 100_000 });
+  };
+  const rows = [
+    input('main', 0, 'main request'), reply('main', 'main result'),
+    input('child', 99, 'other request'), reply('child', 'other result'),
+  ];
+  const done = read(rows);
+  assert.deepEqual([done.lastUserInputFromTranscript, done.fullReply, done.durationSec], ['main request', 'main result', 100]);
+  const pending = read([...rows, input('main', 99, 'new request')]);
+  assert.deepEqual([pending.lastUserInputFromTranscript, pending.summary, pending.durationSec], ['new request', '', 1]);
+});
+
+test('disabling reply summaries also excludes them from the ServerChan card preview for opted-in children', () => {
+  const cfg = notifyCore.sanitizeNotifyConfig({ channel: 'serverchan', includeSummary: false,
+    suppressChildNotifications: false, channels: { serverchan: { sendKey: 'test-only' } } });
+  const msg = notifyCore.buildNotificationMessage({ nestingDepth: 1 },
+    { summary: 'reply excerpt', fullReply: 'full reply' }, cfg);
+  const body = JSON.parse(notifyCore.buildChannelRequest(cfg, msg).body);
+  assert.match(body.title, /Subagent/);
+  assert.doesNotMatch(JSON.stringify(body), /reply excerpt|full reply/);
 });

@@ -44,12 +44,20 @@ namespace AgyClaudeStudio
         public Dictionary<string, object> Validators;
         public string RemoveExpression;
 
+        internal const string UnknownVersion = "0.0.0";
+
+        internal static string ReadVersion(Dictionary<string, object> raw)
+        {
+            string version = raw == null ? null : GetString(raw, "version", null);
+            return string.IsNullOrWhiteSpace(version) ? UnknownVersion : version.Trim();
+        }
+
         public static PluginManifest Load(string baseDir)
         {
             string manifestPath = Path.Combine(baseDir, "manifest.json");
             Dictionary<string, object> raw = MiniJson.ParseObject(File.ReadAllText(manifestPath, Encoding.UTF8));
             PluginManifest m = new PluginManifest();
-            m.Version = GetString(raw, "version", "2.4.2");
+            m.Version = ReadVersion(raw);
             m.StyleId = GetString(raw, "styleId", "ag-claude-studio-css");
             m.SettingBinding = GetString(raw, "settingBinding", "__agClaudeStudioSetting");
             m.RemoveExpression = GetString(raw, "removeExpression", "");

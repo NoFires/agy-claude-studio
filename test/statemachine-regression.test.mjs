@@ -237,6 +237,8 @@ function createSimulatedRuntimeEnv({
         const idx = this.parentElement.children.indexOf(this);
         return idx >= 0 && idx + 1 < this.parentElement.children.length ? this.parentElement.children[idx + 1] : null;
       },
+      get nextElementSibling() { return this.nextSibling; },
+      matches(selector) { return matchesSelector(this, selector); },
       get previousElementSibling() {
         if (!this.parentElement) return null;
         const idx = this.parentElement.children.indexOf(this);
@@ -602,6 +604,26 @@ function createSimulatedRuntimeEnv({
   };
 }
 
+// Fake the watcher's acknowledgement + result protocol. No network or provider required.
+function createThoughtBridgeEnv(options = {}) {
+  const requests = [];
+  const env = createSimulatedRuntimeEnv({
+    ...options,
+    bindingImpl(raw) {
+      const msg = JSON.parse(raw);
+      if (msg.action !== 'translateText') return;
+      requests.push(msg);
+      env.sandbox.window.__agClaudeStudio.onAiTranslateResult({ requestId: msg.requestId, ack: true });
+    },
+  });
+  return {
+    ...env, requests,
+    reply(index, result) {
+      env.sandbox.window.__agClaudeStudio.onAiTranslateResult({ requestId: requests[index].requestId, ...result });
+    },
+  };
+}
+
 function buildThoughtBlock(env, { triggerText = 'Thought for 3s', thoughtText = 'Analyzing the architecture carefully.' } = {}) {
   const wrap = env.makeEl('div', { className: 'thought-container' });
   const triggerBtn = env.makeEl('button', {
@@ -691,6 +713,120 @@ function buildTypeBConversation(env, {
 
   return { view, stepRows, card, closeBtn, bodyEl, actionRow, inputBox, composerCard, editor, sendBtn, voiceBtn };
 }
+
+test('a thought trigger never adopts adjacent reply lists as a step body or translation source', async () => {
+  const requests = [];
+  const env = createSimulatedRuntimeEnv({
+    extraConfig: { thoughtTranslate: true, thoughtAutoTranslate: false, stepTimelineStyle: 'card' },
+    bindingImpl: (raw) => {
+      const msg = JSON.parse(raw);
+      if (msg.action === 'translateText') requests.push(msg.text);
+    },
+  });
+  const thought = buildThoughtBlock(env);
+  // Thought Markdown can have the same typography as final replies; the dedicated
+  // scroll panel following its trigger, not the CSS classes alone, identifies it.
+  thought.mdRoot.classList.add('select-text', 'md-divider-spacing');
+  const response = env.makeEl('div', { attrs: { 'data-testid': 'agent-response' } });
+  env.body.appendChild(response);
+  response.appendChild(thought.wrap); // A dedicated thought card can still live inside a message.
+  const directThought = buildThoughtBlock(env);
+  directThought.scrollWrap.appendChild(directThought.p);
+  directThought.mdRoot.remove();
+  directThought.scrollWrap.setAttribute('data-markdown-root', '1');
+  directThought.scrollWrap.classList.add('select-text', 'md-divider-spacing');
+  response.appendChild(directThought.wrap); // Typography can also be on the scroll node itself.
+  const makeReply = (kind) => {
+    const outer = env.makeEl('div', { className: kind === 'wrapped' ? 'flex' : '', attrs: { 'data-testid': 'agent-response' } });
+    const trigger = env.makeEl('button', {
+      text: 'Thought for 4s', attrs: { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' },
+    });
+    const md = env.makeEl('div', {
+      className: 'select-text md-divider-spacing', attrs: { 'data-markdown-root': '1' },
+    });
+    const ol = env.makeEl('ol');
+    ol.appendChild(env.makeEl('li', { text: 'This list belongs to the final reply.' }));
+    md.appendChild(ol);
+    if (!kind.startsWith('unmarked')) md.setAttribute('data-testid', 'planner-response-text');
+    const candidate = kind === 'direct' ? md : env.makeEl('div', { className: ['scrollable', 'unmarked-scroll'].includes(kind) ? 'overflow-y-auto' : '' });
+    if (candidate !== md) candidate.appendChild(md);
+    outer.append(trigger, candidate);
+    const otherScrollPane = env.makeEl('div', { className: 'overflow-y-auto' });
+    env.body.append(outer, otherScrollPane);
+    return { candidate, md, trigger, outer, otherScrollPane };
+  };
+  const replies = ['direct', 'wrapped', 'scrollable', 'unmarked', 'unmarked-scroll'].map(makeReply);
+  try {
+    env.inject();
+    for (const { candidate, md, trigger, outer, otherScrollPane } of replies) {
+      assert.equal(otherScrollPane.getAttribute('data-ag-cs-step-body'), null);
+      assert.equal(candidate.getAttribute('data-ag-cs-step-body'), null);
+      assert.equal(candidate.getAttribute('data-ag-cs-thought-scroll'), null);
+      outer.querySelector('.ag-cs-thought-tr-btn').click();
+      env.advanceMs(550);
+      await flushMicrotasks();
+      assert.equal(trigger.clicks, 0, 'waiting for the thought body must not collapse an expanded trigger');
+      assert.equal(md.classList.contains('ag-cs-thought-orig-hidden'), false);
+    }
+    assert.deepEqual(requests, []);
+    assert.equal(directThought.scrollWrap.getAttribute('data-ag-cs-step-body'), 'thought');
+    assert.equal(directThought.scrollWrap.getAttribute('data-ag-cs-thought-scroll'), 'full');
+    assert.equal(thought.scrollWrap.getAttribute('data-ag-cs-step-body'), 'thought');
+    assert.equal(thought.scrollWrap.getAttribute('data-ag-cs-thought-scroll'), 'full');
+    thought.wrap.querySelector('.ag-cs-thought-tr-btn').click();
+    await flushMicrotasks();
+    assert.deepEqual(requests, [thought.p.textContent]);
+    // Recycle the mounted node for a reply while the translation is in flight.
+    thought.mdRoot.setAttribute('data-testid', 'planner-response-text');
+    env.triggerSync();
+    env.advanceMs(50);
+    assert.equal(thought.scrollWrap.getAttribute('data-ag-cs-thought-scroll'), null);
+    assert.equal(thought.scrollWrap.getAttribute('data-ag-cs-step-body'), null);
+  } finally {
+    env.remove();
+  }
+});
+
+test('recycling a translated thought restores its original Markdown and drops obsolete controls', async () => {
+  for (const change of ['reply', 'lost-trigger', 'changed-trigger']) {
+    const env = createThoughtBridgeEnv({ language: 'en' });
+    const { mdRoot, triggerBtn } = buildThoughtBlock(env);
+    try {
+      env.inject();
+      env.doc.querySelector('.ag-cs-thought-tr-btn').click();
+      env.reply(0, { ok: true, translatedText: 'Old translation' });
+      await flushMicrotasks();
+      assert.equal(mdRoot.classList.contains('ag-cs-thought-orig-hidden'), true);
+      if (change === 'reply') mdRoot.setAttribute('data-testid', 'planner-response-text');
+      if (change === 'lost-trigger') triggerBtn.remove();
+      if (change === 'changed-trigger') triggerBtn.setAttribute('data-testid', 'other-action');
+      env.triggerSync(); env.advanceMs(50);
+      assert.equal(mdRoot.classList.contains('ag-cs-thought-orig-hidden'), false, change);
+      assert.equal(env.doc.querySelector('.ag-cs-thought-tr-box'), null, change);
+      if (change !== 'reply') assert.equal(env.doc.querySelector('.ag-cs-thought-tr-bar'), null, change);
+      assert.equal(env.requests.length, 1);
+    } finally { env.remove(); }
+  }
+});
+
+test('a cached tool header stops tagging its detail when the host recycles it for a reply', () => {
+  const env = createSimulatedRuntimeEnv({ extraConfig: { stepTimelineStyle: 'guide' } });
+  const row = env.makeEl('div', { attrs: { 'data-step-index': '1' } });
+  const header = env.makeEl('div', { className: 'group flex w-full min-w-0 items-center', text: 'Ran npm test', attrs: { 'aria-expanded': 'true' } });
+  const detail = env.makeEl('div', { text: 'Done.' });
+  row.append(header, detail);
+  env.body.appendChild(row);
+  try {
+    env.inject();
+    assert.equal(detail.getAttribute('data-ag-cs-step-body'), 'tool-detail');
+    detail.setAttribute('data-testid', 'planner-response-text');
+    env.triggerSync();
+    env.advanceMs(50);
+    assert.equal(detail.getAttribute('data-ag-cs-step-body'), null);
+  } finally {
+    env.remove();
+  }
+});
 
 // ── B1: Thought Translation Cancellation, Gen Guard & Cache Consistency ─────
 
@@ -820,108 +956,212 @@ test('B1: teardown or hot-disable during pending bridge request cancels silently
   }
 });
 
-test('B1: in-flight Google GTX fallback resolving after hot-disable or teardown+re-enable is discarded without cache/sessionStorage/DOM pollution', async () => {
-  for (const reenable of [false, true]) {
-    const gtxDeferred = createDeferred();
-    let capturedSignal = null;
+test('failed, missing or timed-out thought bridge never discloses thought text to a renderer fallback', async () => {
+  for (const mode of ['missing', 'no-ack', 'timeout', 'error', 'invalid']) {
     let fetchCalls = 0;
-
-    const env = createSimulatedRuntimeEnv({
-      language: 'zh-CN',
-      extraConfig: { receivePrerelease: true, thoughtTranslate: true, thoughtAutoTranslate: false },
-      fetchImpl: async (_url, opts) => {
-        fetchCalls += 1;
-        capturedSignal = opts?.signal || null;
-        // Intentionally ignore abort signal to verify gen/enabled checks after await
-        return gtxDeferred.promise;
-      },
-    });
-    const dom = buildThoughtBlock(env);
+    const options = { language: 'en', fetchImpl: async () => { fetchCalls++; throw new Error('unexpected fetch'); } };
+    const env = mode === 'missing' || mode === 'no-ack'
+      ? createSimulatedRuntimeEnv({ ...options, bindingImpl: mode === 'no-ack' ? () => {} : null })
+      : createThoughtBridgeEnv(options);
+    const { mdRoot } = buildThoughtBlock(env);
     env.inject();
-
-    const trBtn = env.doc.querySelector('.ag-cs-thought-tr-btn');
-    assert.ok(trBtn);
-    trBtn.click();
-    await flushMicrotasks();
-    assert.equal(fetchCalls, 1);
-
-    // Hot-disable (and optionally re-enable quickly to bump thoughtTranslateGen)
-    env.sandbox.window.__agClaudeStudio.refreshConfig({ thoughtTranslate: false });
-    assert.equal(capturedSignal?.aborted, true, 'teardown must abort in-flight GTX AbortController');
-    if (reenable) {
-      env.sandbox.window.__agClaudeStudio.refreshConfig({ thoughtTranslate: true });
-    }
-
-    // Old gen-0 GTX request now resolves late
-    gtxDeferred.resolve({
-      ok: true,
-      status: 200,
-      json: async () => [[['过期代际译文', 'Analyzing the architecture carefully.', null, null, 1]]],
-    });
+    const btn = env.doc.querySelector('.ag-cs-thought-tr-btn');
+    btn.click();
+    if (mode === 'error') env.reply(0, { ok: false, error: 'backend_failed' });
+    if (mode === 'invalid') env.reply(0, { ok: true, translatedText: '' });
+    if (mode === 'no-ack') env.advanceMs(1250);
+    if (mode === 'timeout') env.advanceMs(16100);
     await flushMicrotasks(12);
-    env.advanceMs(300);
-    await flushMicrotasks(8);
-
-    assert.equal(env.doc.querySelectorAll('.ag-cs-thought-tr-box').length, 0, `[reenable=${reenable}] stale gen must not mount box`);
-    assert.equal(dom.mdRoot.classList.contains('ag-cs-thought-orig-hidden'), false, `[reenable=${reenable}] stale gen must not hide original`);
-    assert.equal(env.sessionSetCalls.length, 0, `[reenable=${reenable}] stale gen must not persist to sessionStorage`);
-    assert.equal(env.sandbox.window.__agClaudeStudio.getThoughtTranslateSummary().cacheSize, 0);
+    assert.equal(fetchCalls, 0, mode);
+    assert.equal(btn.disabled, false, mode);
+    assert.ok(btn.classList.contains('is-tip'), mode);
+    assert.equal(env.doc.querySelector('.ag-cs-thought-tr-box'), null, mode);
+    assert.equal(mdRoot.classList.contains('ag-cs-thought-orig-hidden'), false, mode);
+    assert.equal(env.sessionSetCalls.length, 0, mode);
     env.remove();
   }
+});
+
+test('B1: late thought bridge results after hot-disable or teardown+re-enable never pollute cache/sessionStorage/DOM', async () => {
+  for (const reenable of [false, true]) {
+    const env = createThoughtBridgeEnv();
+    const { mdRoot } = buildThoughtBlock(env);
+    env.inject();
+    env.doc.querySelector('.ag-cs-thought-tr-btn').click();
+    assert.equal(env.requests.length, 1);
+    const api = env.sandbox.window.__agClaudeStudio;
+    api.refreshConfig({ thoughtTranslate: false });
+    if (reenable) api.refreshConfig({ thoughtTranslate: true });
+    env.reply(0, { ok: true, translatedText: 'stale' });
+    await flushMicrotasks(12);
+    env.advanceMs(300);
+    assert.equal(env.doc.querySelector('.ag-cs-thought-tr-box'), null);
+    assert.equal(mdRoot.classList.contains('ag-cs-thought-orig-hidden'), false);
+    assert.equal(env.sessionSetCalls.length, 0);
+    assert.equal(api.getThoughtTranslateSummary().cacheSize, 0);
+    env.remove();
+  }
+});
+
+test('thoughtAutoExpand requires automatic translation and leaves a user-collapsed thought closed', async () => {
+  const env = createThoughtBridgeEnv();
+  const { triggerBtn } = buildThoughtBlock(env);
+  triggerBtn.setAttribute('aria-expanded', 'false');
+  triggerBtn.addEventListener('click', () => {
+    triggerBtn.setAttribute('aria-expanded', String(triggerBtn.getAttribute('aria-expanded') !== 'true'));
+  });
+
+  env.inject({ thoughtAutoTranslate: false, thoughtAutoExpand: true });
+  env.advanceMs(3000);
+  assert.equal(triggerBtn.clicks, 0, 'On-demand mode does not open host blocks');
+  assert.equal(env.requests.length, 0);
+  const api = env.sandbox.window.__agClaudeStudio;
+  api.refreshConfig({ thoughtAutoTranslate: true, thoughtAutoExpand: false });
+  env.advanceMs(3000);
+  assert.equal(triggerBtn.clicks, 0, 'A disabled auto-expand stays disabled');
+  assert.equal(env.requests.length, 0);
+
+  api.refreshConfig({ thoughtAutoExpand: true });
+  assert.equal(triggerBtn.getAttribute('aria-expanded'), 'true');
+  triggerBtn.click(); // genuine host click, not the plugin's programmatic click
+  env.advanceMs(3000);
+  env.triggerSync();
+  assert.equal(triggerBtn.clicks, 2, 'One auto-expand and one manual collapse');
+  assert.equal(triggerBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(env.requests.length, 0, 'Do not translate a user-collapsed thought');
+  env.remove();
+});
+
+test('late completion survives inner or outer collapse; fresh renderer restores session cache without a request', async () => {
+  for (const collapse of ['inner', 'outer']) {
+    const env = createThoughtBridgeEnv({ language: 'en' });
+    const block = buildThoughtBlock(env);
+    env.inject();
+    env.doc.querySelector('.ag-cs-thought-tr-btn').click();
+    assert.equal(env.requests.length, 1);
+    if (collapse === 'inner') {
+      block.triggerBtn.setAttribute('aria-expanded', 'false');
+      block.scrollWrap.remove();
+    } else {
+      block.wrap.remove();
+    }
+    const result = { ok: true, provider: 'openai-compatible', modelUsed: 'local-demo', translatedText: 'Restored translation' };
+    env.reply(0, result);
+    await flushMicrotasks();
+    assert.equal(env.doc.querySelector('.ag-cs-thought-tr-box'), null);
+    const stored = JSON.parse(env.sessionMap.get('ag-cs-thought-tr-cache-v1'));
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0][1].translatedText, result.translatedText);
+    assert.equal(stored[0][2].visible, true);
+
+    // Start fresh with no in-memory cache and re-open the original host thought.
+    env.remove();
+    if (collapse === 'inner') {
+      block.wrap.appendChild(block.scrollWrap);
+      block.triggerBtn.setAttribute('aria-expanded', 'true');
+    } else {
+      buildThoughtBlock(env);
+    }
+    env.inject();
+    assert.equal(env.requests.length, 1);
+    assert.equal(env.doc.querySelector('.ag-cs-thought-tr-box').textContent, result.translatedText);
+    assert.equal(env.doc.querySelector('.ag-cs-thought-tr-badge').textContent, 'local-demo');
+    env.remove();
+  }
+});
+
+test('compact thought toolbar stays in the header, unclamps only expanded, completed thoughts and cleans up', async () => {
+  const env = createThoughtBridgeEnv({ language: 'en' });
+  const { wrap, triggerBtn, scrollWrap } = buildThoughtBlock(env);
+  const groupTrigger = env.makeEl('button', { attrs: { 'data-testid': 'tool-group-collapsible' } });
+  const groupScroll = env.makeEl('div', { className: 'overflow-y-auto' });
+  env.body.append(groupTrigger, groupScroll);
+  groupScroll.appendChild(wrap);
+  env.inject();
+  env.triggerSync();
+  assert.equal(wrap.querySelectorAll(':scope > .ag-cs-thought-tr-bar').length, 1);
+  const bar = wrap.querySelector(':scope > .ag-cs-thought-tr-bar');
+  const meta = bar.querySelector('.ag-cs-thought-tr-meta');
+  assert.equal(meta.hidden, true);
+  const scrollFlag = 'data-ag-cs-thought-scroll';
+  for (const el of [scrollWrap, groupScroll]) assert.equal(el.getAttribute(scrollFlag), 'full');
+
+  const css = fs.readFileSync(new URL('../src/styles/thought-translation.css', import.meta.url), 'utf8');
+  const barRule = css.match(/\.ag-cs-thought-tr-bar\s*\{([^}]+)}/)[1];
+  for (const decl of [/position:\s*absolute/, /top:\s*\d/, /right:\s*\d/, /display:\s*inline-flex/]) assert.match(barRule, decl);
+  const fullRule = css.match(/\[data-ag-cs-thought-scroll=['"]full['"]\]\s*\{([^}]+)}/)[1];
+  for (const decl of [/max-height:\s*none/, /overflow-y:\s*visible/, /mask-image:\s*none/]) assert.match(fullRule, decl);
+
+  triggerBtn.textContent = 'Thinking';
+  env.triggerSync();
+  for (const el of [scrollWrap, groupScroll]) assert.equal(el.hasAttribute(scrollFlag), false);
+  triggerBtn.textContent = 'Thought for 3s';
+  triggerBtn.setAttribute('aria-expanded', 'false');
+  env.triggerSync();
+  for (const el of [scrollWrap, groupScroll]) assert.equal(el.hasAttribute(scrollFlag), false);
+  triggerBtn.setAttribute('aria-expanded', 'true');
+  env.triggerSync();
+  bar.querySelector('.ag-cs-thought-tr-btn').click();
+  env.reply(0, { ok: true, translatedText: 'Translated', provider: 'openai-compatible', modelUsed: 'gemma-4-26b-custom' });
+  await flushMicrotasks();
+  assert.equal(meta.hidden, false);
+  assert.equal(meta.querySelector('.ag-cs-thought-tr-badge').textContent, 'gemma-4-26b-custom');
+  assert.equal(bar.querySelector('.ag-cs-thought-tr-box'), null, 'Translated content belongs beside the host markdown');
+  assert.ok(scrollWrap.querySelector('.ag-cs-thought-tr-box'));
+  env.sandbox.window.__agClaudeStudio.refreshConfig({ thoughtTranslate: false });
+  for (const el of [scrollWrap, groupScroll]) assert.equal(el.hasAttribute(scrollFlag), false);
+  assert.equal(wrap.querySelector('.ag-cs-thought-tr-bar'), null);
+  env.remove();
+});
+
+test('a streaming change during the bounded retry never paints old output against newer source', async () => {
+  const env = createThoughtBridgeEnv();
+  const { p, mdRoot } = buildThoughtBlock(env, { thoughtText: 'First draft' });
+  env.inject();
+  env.doc.querySelector('.ag-cs-thought-tr-btn').click();
+  p.textContent = 'Second draft';
+  env.reply(0, { ok: true, translatedText: 'First translation' });
+  await flushMicrotasks();
+  assert.equal(env.requests.length, 2);
+  assert.equal(env.requests[1].text, 'Second draft');
+  p.textContent = 'Final draft';
+  env.reply(1, { ok: true, translatedText: 'Second translation' });
+  await flushMicrotasks();
+  env.triggerSync();
+  assert.equal(env.requests.length, 2, 'Retry only once per original request');
+  assert.equal(env.doc.querySelector('.ag-cs-thought-tr-box'), null);
+  assert.equal(mdRoot.classList.contains('ag-cs-thought-orig-hidden'), false);
+  env.remove();
 });
 
 test('B1: drainThoughtAutoQueue finally does not clobber thoughtAutoActive across teardown->re-enable and cache eviction syncs UI state', async () => {
   // Part 1: Cross-gen auto-translate serialization check
   {
-    const gtxDeferreds = [];
-    const env = createSimulatedRuntimeEnv({
-      language: 'zh-CN',
-      extraConfig: { receivePrerelease: true, thoughtTranslate: true, thoughtAutoTranslate: true },
-      fetchImpl: async () => {
-        const d = createDeferred();
-        gtxDeferreds.push(d);
-        return d.promise;
-      },
-    });
+    const env = createThoughtBridgeEnv({ extraConfig: { thoughtTranslate: true, thoughtAutoTranslate: true } });
     buildThoughtBlock(env, { thoughtText: 'First thought block for auto translation.' });
     buildThoughtBlock(env, { thoughtText: 'Second thought block waiting in queue.' });
     env.inject();
 
-    // Advance past THOUGHT_AUTO_STABLE_MS (1800ms) + queue timer (280ms) so item 1 starts under gen 0
     env.advanceMs(2500);
     await flushMicrotasks();
-    assert.equal(gtxDeferreds.length, 1, 'Gen 0 should serialize and start only 1 auto-translate request');
-
-    // Teardown -> immediately re-enable (gen bumps) -> advance stability so gen 1 starts item 1
-    env.sandbox.window.__agClaudeStudio.refreshConfig({ thoughtTranslate: false });
-    env.sandbox.window.__agClaudeStudio.refreshConfig({ thoughtTranslate: true, thoughtAutoTranslate: true });
+    assert.equal(env.requests.length, 1, 'Only one queued request starts');
+    const api = env.sandbox.window.__agClaudeStudio;
+    api.refreshConfig({ thoughtTranslate: false });
+    api.refreshConfig({ thoughtTranslate: true, thoughtAutoTranslate: true });
     env.advanceMs(2500);
     await flushMicrotasks();
-    assert.equal(gtxDeferreds.length, 2, 'Gen 1 should start its own serialized request #2');
+    assert.equal(env.requests.length, 2, 'New generation starts a new request');
 
-    // Now settle stale gen-0 promise WHILE gen-1 request #2 is still in-flight
-    gtxDeferreds[0].resolve({
-      ok: true,
-      status: 200,
-      json: async () => [[['过期译文', 'orig', null, null, 1]]],
-    });
+    env.reply(0, { ok: true, translatedText: 'stale' });
     await flushMicrotasks(12);
-    // Advance past 260ms auto-queue drain delay: if stale finally had cleared thoughtAutoActive,
-    // a 3rd concurrent request would be launched while #2 is still in-flight!
     env.advanceMs(500);
-    await flushMicrotasks(8);
-    assert.equal(gtxDeferreds.length, 2, 'Stale gen-0 finally must NOT clear gen-1 thoughtAutoActive or launch concurrent #3');
+    assert.equal(env.requests.length, 2, 'Late gen-0 reply must not release the gen-1 queue');
 
-    // Complete gen-1 request #2 cleanly -> now #3 can start for the second block
-    gtxDeferreds[1].resolve({
-      ok: true,
-      status: 200,
-      json: async () => [[['第一段译文', 'orig', null, null, 1]]],
-    });
+    env.reply(1, { ok: true, translatedText: 'first' });
     await flushMicrotasks(12);
     env.advanceMs(600);
-    await flushMicrotasks(8);
-    assert.equal(gtxDeferreds.length, 3, 'After gen-1 request #2 completes, serialized request #3 should start');
+    await flushMicrotasks();
+    assert.equal(env.requests.length, 3, 'The current request releases the queue');
     env.remove();
   }
 

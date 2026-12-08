@@ -70,6 +70,7 @@ export function createPassiveQuotaSandbox({
     const listeners = new Map();
     const classes = new Set((opts.className || '').split(/\s+/).filter(Boolean));
     let _text = opts.text || '';
+    const leadingTextNode = { nodeType: 3, get data() { return _text; }, set data(value) { _text = String(value); } };
     let _innerHtml = '';
     const styleStore = {};
 
@@ -78,6 +79,7 @@ export function createPassiveQuotaSandbox({
       tagName: String(tag).toUpperCase(),
       id: opts.id || '',
       children: [],
+      get firstChild() { return _text ? leadingTextNode : this.children[0] || null; },
       get childNodes() { return this.children; },
       parentElement: null,
       get parentNode() { return this.parentElement; },

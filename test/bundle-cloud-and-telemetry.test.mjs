@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import cdp from '../src/cdp.js';
 import usageCore from '../src/usage-core.js';
+import i18nLocales from '../src/i18n-locales.js';
 import { matchesElement } from './helpers/mock-dom.mjs';
+import { createPassiveQuotaSandbox } from './helpers/passive-quota-sandbox.mjs';
 
 test('remote (cloud) conversation populates Token HUD, top bar, turn badges, and popover via live agentStateProvider when getCascadeTrajectory is unimplemented', async () => {
   const timers = new Set();
@@ -1206,18 +1210,24 @@ test('stale async fetchActiveConvo response is discarded when reused composer ca
 });
 
 // Isolated renderer factory tests: real runtime parts, deterministic host/service doubles.
-function rendererHarness({ svc, summaries = {}, states = {}, usage = {}, home = null }) {
+const rollupKey = 'agClaudeStyle.trajRollup.v1';
+
+function rendererHarness({ svc, summaries = {}, states = {}, usage = {}, home = null, dom, storage, win = null, cfg = {} }) {
   let now = Date.UTC(2026, 11, 6, 12, 30);
   const store = { getState: () => ({ trajectorySummaries: { summaries } }) };
   const ctx = { peek: (id) => states[id] && { getState: () => states[id] }, getAgentStates: () => new Map() };
   const anchor = { __reactFiber$test: { memoizedProps: { store },
     dependencies: { firstContext: { memoizedValue: svc, next: { memoizedValue: ctx } } } } };
-  const document = { hidden: false, querySelector: (sel) => sel === '.agy-home' ? home : null,
-    querySelectorAll: (sel) => sel.includes(',') ? [anchor] : [] };
-  const sandbox = { document, structuredClone, localStorage: { getItem() {}, setItem() {} }, Date: class extends Date { static now() { return now; } } };
+  const document = dom || { hidden: false, querySelector: (sel) => sel === '.agy-home' ? home : null };
+  const origQsa = typeof document.querySelectorAll === 'function' ? document.querySelectorAll.bind(document) : null;
+  document.querySelectorAll = (sel) => sel.includes(',') ? [anchor] : (origQsa ? origQsa(sel) : []);
+  const sandbox = { document, structuredClone, localStorage: storage || { getItem() {}, setItem() {} },
+    ...(win ? { window: win } : {}),
+    Date: class extends Date { static now() { return now; } } };
   const runtime = {
-    cfg: { homeLayout: 'studio' }, setTimeout, clearTimeout, snapshotWaiters: new Set(), scheduleSync() {},
+    cfg: { homeLayout: 'studio', ...cfg }, setTimeout, clearTimeout, snapshotWaiters: new Set(), scheduleSync() {},
     activeTrajCache: new Map(), subagentTrajCache: new Map(), pruneMapCache() {}, getKnownMaxContextForCard: () => 0,
+    STORAGE_USAGE_CACHE_KEY: rollupKey, getLang: () => 'en', uiText: i18nLocales.getUiStrings,
     usageCore: {
       createHomeModelColours: () => () => ({}),
       tsSec: (ts) => Number(ts?.seconds) || (Date.parse(ts) / 1000 || 0),
@@ -1236,7 +1246,7 @@ function rendererHarness({ svc, summaries = {}, states = {}, usage = {}, home = 
     const source = readFileSync(new URL('../src/runtime/' + part + '.js', import.meta.url), 'utf8');
     sandbox.module = { exports: {} };
     vm.runInNewContext(source, sandbox);
-    Object.assign(runtime, sandbox.module.exports(runtime));
+    Object.defineProperties(runtime, Object.getOwnPropertyDescriptors(sandbox.module.exports(runtime)));
   }
   return { runtime, hooks: runtime.ensureHooks(), advance: (ms) => { now += ms; }, sec: now / 1000 };
 }
@@ -1477,6 +1487,569 @@ test('Home spends six candidates per visit, not per poll; re-entry and force gra
   assert.equal(peak, 2);
 });
 
+test('opening a deferred local conversation stamps and persists its usage without rewriting identical data', async () => {
+  const { sandbox: { localStorage: storage } } = createPassiveQuotaSandbox({});
+  const setItem = storage.setItem.bind(storage);
+  let writes = 0, light = 0, full = 0, emptyRollup = false, tokens = 50;
+  storage.setItem = (key, value) => { writes++; setItem(key, value); };
+  const svc = {
+    async getCascadeTrajectory() {
+      full++;
+      const steps = [...perfSteps(), ...Array.from({ length: 255 }, () => ({ step: { case: 'userInput' } }))];
+      const gm = perfGM();
+      gm.metadata.value.usage.inputTokens = String(tokens);
+      return { trajectory: { steps, generatorMetadata: [gm] } };
+    },
+    async getCascadeTrajectoryGeneratorMetadata() { light++; return { generatorMetadata: [perfGM()] }; },
+  };
+  const summaries = {};
+  const usage = { ...usageCore, analyzeTrajectoryForUsage: (...args) => emptyRollup
+    ? { calls: 0, days: {} } : usageCore.analyzeTrajectoryForUsage(...args) };
+  const { runtime, sec, advance } = rendererHarness({ svc, summaries, storage, usage });
+  const stamp = { seconds: sec - 40 * 86400, nanos: 123 };
+  const sum = summaries.large = { stepCount: 257, lastModifiedTime: stamp, status: 1 };
+  await runtime.refreshUsageRollup();
+  assert.deepEqual([full, light, writes], [0, 0, 0]);
+
+  await runtime.fetchActiveConvo('large');
+  const previous = runtime.usageRecords.get('large');
+  assert.equal(previous.calls, 1);
+  assert.equal(previous.homeVersion, `257|${stamp.seconds}:123|1|false`);
+  assert.deepEqual(JSON.parse(storage.getItem(rollupKey)).large, previous);
+  await runtime.fetchActiveConvo('large', true);
+  assert.equal(writes, 1);
+
+  emptyRollup = true;
+  await runtime.fetchActiveConvo('large', true);
+  assert.equal(runtime.usageRecords.get('large'), previous);
+  assert.equal(writes, 1);
+  emptyRollup = false;
+  tokens = 75;
+  await runtime.fetchActiveConvo('large', true);
+  assert.equal(writes, 2, 'changed tokens persist even if the summary version and call count are unchanged');
+  const { runtime: reloaded } = rendererHarness({ svc, summaries, storage, usage });
+  const rec = reloaded.usageRecords.get('large');
+  assert.equal(rec.homeVersion, previous.homeVersion);
+  assert.equal(Object.values(rec.days)[0].total, 75);
+  await reloaded.refreshUsageRollup();
+  assert.equal(full, 4, 'Home accepts the persisted version after reload');
+
+  // Simulate a cache miss at the same summary version, now eligible for metadata.
+  // A lingering infinite deferral would suppress this read.
+  runtime.usageRecords.delete('large');
+  summaries.large = { ...sum, createdTime: stamp };
+  advance(16000);
+  await runtime.refreshUsageRollup();
+  assert.equal(light, 1);
+});
+
+test('Home skips zero-RPC large and old summaries before spending its six-candidate budget', async () => {
+  const summaries = {}, light = [], full = [];
+  const svc = {
+    async getCascadeTrajectory({ cascadeId }) { full.push(cascadeId); },
+    async getCascadeTrajectoryGeneratorMetadata({ cascadeId }) {
+      light.push(cascadeId);
+      return { generatorMetadata: [perfGM()] };
+    },
+  };
+  const { runtime, sec, advance } = rendererHarness({ svc, summaries });
+  for (let i = 0; i < 7; i++) {
+    summaries[`large${i}`] = { stepCount: 257, lastModifiedTime: { seconds: sec - i } };
+    const old = { seconds: sec - 45 * 86400 - i };
+    summaries[`read${i}`] = { stepCount: 2, createdTime: old, lastModifiedTime: old };
+  }
+  summaries.old = { stepCount: 2, lastModifiedTime: { seconds: sec - 31 * 86400 } };
+  await runtime.refreshUsageRollup();
+  assert.deepEqual(light, ['read0', 'read1', 'read2', 'read3', 'read4', 'read5']);
+  assert.deepEqual(full, []);
+  advance(16000);
+  await runtime.refreshUsageRollup();
+  assert.equal(light.length, 6);
+});
+
+function historySyncHarness(svc, summaries, states) {
+  const { sandbox, body } = createPassiveQuotaSandbox({});
+  const { document, localStorage: storage } = sandbox;
+  const visibility = new EventTarget();
+  document.addEventListener = visibility.addEventListener.bind(visibility);
+  document.removeEventListener = visibility.removeEventListener.bind(visibility);
+  const home = body.appendChild(document.createElement('div'));
+  home.className = 'agy-home';
+  home.appendChild(document.createElement('div')).setAttribute('data-testid', 'home-greeting');
+  const usage = {
+    ...usageCore,
+    aggregateUsageRollup: (...args) => usageCore.aggregateUsageRollup(...args, new Date(Date.UTC(2026, 11, 6, 12, 30))),
+  };
+  const { runtime, sec, advance } = rendererHarness({ svc, summaries, states, storage, usage, dom: document });
+  return {
+    runtime, sec, advance, storage, home,
+    button: () => runtime.panelEl?.querySelector('.ag-cs-home-history-sync'),
+    hide() { document.hidden = true; visibility.dispatchEvent(new Event('visibilitychange')); },
+    show() { document.hidden = false; visibility.dispatchEvent(new Event('visibilitychange')); },
+  };
+}
+
+async function waitForHistory(check) {
+  const deadline = performance.now() + 1500;
+  while (!check() && performance.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 2));
+  assert.ok(check(), 'expected Home history sync state');
+}
+
+test('Home history sync is opt-in, newest first and sequential, with live totals and incremental persistence', async () => {
+  const summaries = {}, states = {}, reads = [], light = [], pending = [];
+  let active = 0, peak = 0;
+  const svc = {
+    async getCascadeTrajectory({ cascadeId }) {
+      reads.push(cascadeId);
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => pending.push(resolve));
+      active--;
+      const steps = perfSteps();
+      if (cascadeId === 'large') steps.push(...Array.from({ length: 255 }, () => ({ step: { case: 'userInput' } })));
+      return { trajectory: { steps, generatorMetadata: [perfGM()] } };
+    },
+  };
+  const { runtime, sec, button, storage } = historySyncHarness(svc, summaries, states);
+  const recent = { seconds: sec }, old = { seconds: sec - 40 * 86400 };
+  summaries.large = { stepCount: 257, lastModifiedTime: recent };
+  summaries.old = { stepCount: 2, lastModifiedTime: old };
+  summaries.archived = { summary: { stepCount: 400, lastModifiedTime: { seconds: sec - 1 }, annotations: { archived: true } } };
+  runtime.syncGreeting(true);
+  await waitForHistory(() => button()?.textContent === 'Sync history (3)');
+  assert.match(button().title, /incomplete \(3 conversations remaining\)/);
+  assert.match(button().getAttribute('aria-label'), /^Sync history\./);
+  assert.deepEqual(reads, [], 'passive Home refresh must still skip archived, large, and old conversations');
+
+  // These routes become available after passive Home has already deferred them.
+  svc.getCascadeTrajectoryGeneratorMetadata = async ({ cascadeId }) => {
+    light.push(cascadeId);
+    return { generatorMetadata: [perfGM()] };
+  };
+  summaries.light = { stepCount: 500, createdTime: recent, lastModifiedTime: recent };
+  summaries.live = { stepCount: 2, lastModifiedTime: old };
+  states.live = { conversationId: 'live', lastModifiedTime: old, trajectorySlice: {
+    stepsInSlice: perfSteps(), totalStepsLength: 2, generatorMetadatasInSlice: [perfGM()],
+  } };
+  button().dispatch('click');
+  await waitForHistory(() => pending.length === 1);
+  assert.equal(button().textContent, 'Pause sync (0/5)');
+  await runtime.refreshUsageRollup(true);
+  pending.shift()();
+
+  // light runs via metadata, then archived suspends on full RPC.
+  await waitForHistory(() => pending.length === 1);
+  assert.deepEqual(reads, ['large', 'archived']);
+  assert.deepEqual(light, ['light']);
+  assert.equal(button().textContent, 'Pause sync (2/5)');
+  const cache = () => JSON.parse(storage.getItem(rollupKey));
+  assert.deepEqual(Object.keys(cache()), ['large']);
+  assert.equal(runtime.panelEl.querySelector('[data-stat="calls"] .ag-cs-home-stat-value').textContent, '2');
+  assert.ok(runtime.panelEl.querySelectorAll('.ag-cs-home-heat-cell').some((cell) => Number(cell.getAttribute('data-level')) > 0));
+  pending.shift()();
+
+  // old suspends on full RPC next.
+  await waitForHistory(() => pending.length === 1);
+  assert.deepEqual(reads, ['large', 'archived', 'old']);
+  pending.shift()();
+
+  await waitForHistory(() => !button());
+  assert.deepEqual(Object.keys(cache()), ['large', 'light', 'archived', 'old', 'live']);
+  assert.deepEqual(reads, ['large', 'archived', 'old']);
+  assert.equal(peak, 1);
+});
+
+test('Home history sync retains completed items and stops at lifecycle boundaries', async (t) => {
+  for (const action of ['pause click', 'leave Home', 'unmount', 'hide and show', 'destroy']) {
+    await t.test(action, async () => {
+      const summaries = {}, reads = [];
+      let release;
+      const svc = { async getCascadeTrajectory({ cascadeId }) {
+        reads.push(cascadeId);
+        if (cascadeId === 'second') await new Promise((resolve) => { release = resolve; });
+        return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+      } };
+      const { runtime, sec, button, storage, home, hide, show } = historySyncHarness(svc, summaries);
+      for (const [index, id] of ['first', 'second', 'third'].entries()) {
+        summaries[id] = { stepCount: 500, lastModifiedTime: { seconds: sec - index } };
+      }
+      runtime.syncGreeting(true);
+      await waitForHistory(() => button()?.textContent === 'Sync history (3)');
+      button().dispatch('click');
+      await waitForHistory(() => release);
+      const cache = () => JSON.parse(storage.getItem(rollupKey));
+      assert.deepEqual(Object.keys(cache()), ['first']);
+      if (action === 'pause click') button().dispatch('click');
+      if (action === 'leave Home') { home.remove(); runtime.syncGreeting(false); }
+      if (action === 'unmount') runtime.unmountPanelSeat();
+      if (action === 'hide and show') { hide(); show(); }
+      if (action === 'destroy') { runtime.destroyed = true; runtime.unmountPanelSeat(); }
+      release();
+      if (['pause click', 'hide and show'].includes(action)) {
+        await waitForHistory(() => button()?.textContent === 'Sync history (2)');
+      } else {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      assert.deepEqual(reads, ['first', 'second']);
+      assert.deepEqual(Object.keys(cache()), ['first']);
+    });
+  }
+});
+
+test('Home history sync waits for the passive batch and pauses before a metadata read can fall back', async () => {
+  const summaries = {}, reads = [], light = [], passive = [];
+  let finishMetadata;
+  const svc = {
+    async getCascadeTrajectory({ cascadeId }) {
+      reads.push(cascadeId);
+      if (cascadeId !== 'large') await new Promise((resolve) => passive.push(resolve));
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
+    async getCascadeTrajectoryGeneratorMetadata({ cascadeId }) {
+      light.push(cascadeId);
+      return new Promise((resolve) => { finishMetadata = resolve; });
+    },
+  };
+  const { runtime, sec, button } = historySyncHarness(svc, summaries);
+  summaries.first = { stepCount: 2, lastModifiedTime: { seconds: sec } };
+  summaries.second = { stepCount: 2, lastModifiedTime: { seconds: sec - 1 } };
+  const older = { seconds: sec - 2 };
+  summaries.large = { stepCount: 500, createdTime: older, lastModifiedTime: older };
+  runtime.syncGreeting(true);
+  assert.deepEqual(reads, ['first', 'second']);
+  button().dispatch('click');
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(light, [], 'manual sync waits for passive RPCs to settle');
+  for (const resolve of passive) resolve();
+  await waitForHistory(() => finishMetadata);
+  assert.equal(button().textContent, 'Pause sync (0/1)');
+  button().dispatch('click');
+  finishMetadata({ generatorMetadata: [] });
+  await waitForHistory(() => button()?.textContent === 'Sync history (1)');
+  assert.deepEqual(light, ['large']);
+  assert.deepEqual(reads, ['first', 'second']);
+});
+
+test('Home history sync works on modern .agy-sheet Home without .agy-home wrapper', async () => {
+  const summaries = {}, reads = [];
+  const svc = {
+    async getCascadeTrajectory({ cascadeId }) {
+      reads.push(cascadeId);
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
+  };
+  const { sandbox, body } = createPassiveQuotaSandbox({});
+  const { document, localStorage: storage } = sandbox;
+  const visibility = new EventTarget();
+  document.addEventListener = visibility.addEventListener.bind(visibility);
+  document.removeEventListener = visibility.removeEventListener.bind(visibility);
+  const sheet = body.appendChild(document.createElement('div'));
+  sheet.className = 'agy-sheet';
+  sheet.appendChild(document.createElement('div')).setAttribute('data-testid', 'home-greeting');
+  const usage = {
+    ...usageCore,
+    aggregateUsageRollup: (...args) => usageCore.aggregateUsageRollup(...args, new Date(Date.UTC(2026, 11, 6, 12, 30))),
+  };
+  const { runtime, sec } = rendererHarness({ svc, summaries, storage, usage, dom: document });
+  summaries.modern = { stepCount: 500, lastModifiedTime: { seconds: sec } };
+  runtime.syncGreeting(true);
+  const button = () => runtime.panelEl?.querySelector('.ag-cs-home-history-sync');
+  await waitForHistory(() => button()?.textContent === 'Sync history (1)');
+  button().dispatch('click');
+  await waitForHistory(() => !button());
+  assert.deepEqual(reads, ['modern']);
+  assert.deepEqual(Object.keys(JSON.parse(storage.getItem(rollupKey))), ['modern']);
+});
+
+test('Passive Home scan bounds candidate probes per visit and avoids DOM Fiber walks on ineligible history', async () => {
+  const summaries = {}, light = [], full = [];
+  let domWalkQueries = 0;
+  const { sandbox, body } = createPassiveQuotaSandbox({});
+  const { document } = sandbox;
+  const origQs = document.querySelector.bind(document);
+  document.querySelector = (sel) => {
+    if (sel === '[data-testid="conversation-view"]' || sel === '[data-testid="agent-input-box"]') domWalkQueries++;
+    return origQs(sel);
+  };
+  const home = body.appendChild(document.createElement('div'));
+  home.className = 'agy-home';
+  home.appendChild(document.createElement('div')).setAttribute('data-testid', 'home-greeting');
+  const svc = {
+    async getCascadeTrajectory({ cascadeId }) {
+      full.push(cascadeId);
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
+    async getCascadeTrajectoryGeneratorMetadata({ cascadeId }) {
+      light.push(cascadeId);
+      return { generatorMetadata: [perfGM()] };
+    },
+  };
+  const { runtime, hooks, sec, advance } = rendererHarness({ svc, summaries, dom: document, usage: usageCore });
+  assert.ok(hooks && hooks.svc, 'ensureHooks must resolve service so passive probing actually runs');
+  for (let i = 0; i < 60; i++) {
+    summaries[`huge${i}`] = { stepCount: 600, lastModifiedTime: { seconds: sec - i } };
+  }
+  const old = { seconds: sec - 90 * 86400 };
+  summaries.beyondCap = { stepCount: 2, createdTime: old, lastModifiedTime: old };
+  runtime.syncGreeting(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(domWalkQueries, 0, 'passive candidate planning must not walk DOM/Fiber per skipped summary');
+  assert.deepEqual(light, [], 'entries beyond the 48-candidate per-visit cap are not probed on first refresh');
+  assert.deepEqual(full, []);
+
+  // A subsequent poll within the same Home visit must NOT reset the scan cap and reach beyondCap.
+  advance(20000);
+  await runtime.refreshUsageRollup(false);
+  assert.equal(domWalkQueries, 0);
+  assert.deepEqual(light, [], 'same-visit follow-up poll must keep per-visit scan cap enforced');
+});
+
+test('Queued manual full trajectory read cancels before RPC dispatch if paused while waiting for a slot', async () => {
+  const summaries = {}, reads = [];
+  const blockers = [];
+  const svc = {
+    async getCascadeTrajectory({ cascadeId }) {
+      reads.push(cascadeId);
+      if (cascadeId === 'busy1' || cascadeId === 'busy2') {
+        await new Promise((resolve) => blockers.push(resolve));
+      }
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
+  };
+  const { runtime, sec, button } = historySyncHarness(svc, summaries);
+  summaries.busy1 = { stepCount: 500, lastModifiedTime: { seconds: sec - 10 } };
+  summaries.busy2 = { stepCount: 500, lastModifiedTime: { seconds: sec - 11 } };
+  summaries.queued = { stepCount: 500, lastModifiedTime: { seconds: sec } };
+  runtime.syncGreeting(true);
+  await waitForHistory(() => button()?.textContent === 'Sync history (3)');
+
+  // Occupy both full-read concurrency slots via active conversation reads.
+  const p1 = runtime.fetchActiveConvo('busy1');
+  const p2 = runtime.fetchActiveConvo('busy2');
+  await waitForHistory(() => blockers.length === 2);
+
+  // Queue manual sync read behind the two occupied slots, then pause before slots free.
+  button().dispatch('click');
+  await waitForHistory(() => button()?.textContent === 'Pause sync (0/3)');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  button().dispatch('click');
+  assert.match(button().textContent, /Pausing/);
+
+  // Release both slots; the paused queued manual item must NOT dispatch getCascadeTrajectory.
+  for (const resolve of blockers) resolve();
+  await Promise.all([p1, p2]);
+  await waitForHistory(() => button()?.textContent === 'Sync history (1)');
+  assert.deepEqual(reads, ['busy1', 'busy2']);
+});
+
+test('Manual history sync batches localStorage writes instead of serializing full cache on every item', async () => {
+  const summaries = {};
+  const svc = {
+    async getCascadeTrajectory() {
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
+  };
+  const { runtime, sec, button, storage } = historySyncHarness(svc, summaries);
+  const origSetItem = storage.setItem.bind(storage);
+  let writes = 0;
+  storage.setItem = (k, v) => { writes++; origSetItem(k, v); };
+  for (let i = 0; i < 12; i++) {
+    summaries[`hist${i}`] = { stepCount: 500, lastModifiedTime: { seconds: sec - i } };
+  }
+  runtime.syncGreeting(true);
+  await waitForHistory(() => button()?.textContent === 'Sync history (12)');
+  writes = 0;
+  button().dispatch('click');
+  await waitForHistory(() => !button());
+  assert.ok(writes >= 2 && writes <= 5, `Expected batched writes (2..5) for 12 items, got ${writes}`);
+  assert.equal(Object.keys(JSON.parse(storage.getItem(rollupKey))).length, 12);
+});
+
+test('Manual history sync includes host-archived conversations and suppresses ghost failures during cooldown', async () => {
+  const summaries = {}, reads = [];
+  let ghostReadable = false;
+  const svc = {
+    async getCascadeTrajectory({ cascadeId }) {
+      reads.push(cascadeId);
+      if (cascadeId === 'ghost' && !ghostReadable) throw new Error('not found');
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
+  };
+  const { runtime, sec, advance, button, storage } = historySyncHarness(svc, summaries);
+  summaries.archOk = { stepCount: 2, lastModifiedTime: { seconds: sec }, annotations: { archived: true } };
+  summaries.ghost = { stepCount: 500, lastModifiedTime: { seconds: sec - 10 }, annotations: { archived: true } };
+
+  // Passive Home entry must still skip archived summaries (0 RPCs).
+  runtime.syncGreeting(true);
+  await waitForHistory(() => button()?.textContent === 'Sync history (2)');
+  assert.deepEqual(reads, []);
+
+  // Manual sync reads archOk and persists it; ghost fails and enters cooldown so the badge clears cleanly.
+  button().dispatch('click');
+  await waitForHistory(() => !button());
+  assert.deepEqual(reads, ['archOk', 'ghost']);
+  assert.deepEqual(Object.keys(JSON.parse(storage.getItem(rollupKey))), ['archOk']);
+
+  // After cooldown expires (5 min), ghost becomes eligible again and succeeds once restored.
+  ghostReadable = true;
+  advance(300001);
+  runtime.renderHomePanel(true);
+  await waitForHistory(() => button()?.textContent === 'Sync history (1)');
+  button().dispatch('click');
+  await waitForHistory(() => !button());
+  assert.deepEqual(Object.keys(JSON.parse(storage.getItem(rollupKey))), ['archOk', 'ghost']);
+});
+
+test('Deleted historical usage records retain up to 2000 entries before pruning oldest', async () => {
+  const { sandbox: { localStorage: storage } } = createPassiveQuotaSandbox({});
+  const seed = {};
+  for (let i = 0; i < 2005; i++) {
+    seed[`del_${i}`] = { cascadeId: `del_${i}`, calls: 1, days: { '2026-12-01': { total: 100 } }, lastModifiedSec: 1000 + i, deleted: true };
+  }
+  storage.setItem(rollupKey, JSON.stringify(seed));
+  const summaries = { alive: { stepCount: 2, lastModifiedTime: { seconds: 9999 } } };
+  const svc = {
+    async getCascadeTrajectory() {
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
+  };
+  const { runtime } = rendererHarness({ svc, summaries, storage });
+  await runtime.refreshUsageRollup(true);
+  const deletedRemaining = Array.from(runtime.usageRecords.values()).filter((r) => r?.deleted);
+  assert.equal(deletedRemaining.length, 2000);
+  assert.equal(runtime.usageRecords.has('del_0'), false, 'oldest deleted records beyond 2000 are pruned');
+  assert.equal(runtime.usageRecords.has('del_5'), true, 'newest 2000 deleted records survive');
+});
+
+test('Manual failure does not pollute passive cooldown, closing Studio Home stops passive batches, and shared storage merges across runtimes', async () => {
+  // 1. Manual failure on archived summary must not block passive read if unarchived at same version.
+  {
+    const summaries = {}, reads = [];
+    let readable = false;
+    const svc = {
+      async getCascadeTrajectory({ cascadeId }) {
+        reads.push(cascadeId);
+        if (!readable) throw new Error('temporary error');
+        return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+      },
+    };
+    const { runtime, sec, advance, button } = historySyncHarness(svc, summaries);
+    summaries.item = { stepCount: 2, lastModifiedTime: { seconds: sec }, annotations: { archived: true } };
+    runtime.syncGreeting(true);
+    await waitForHistory(() => button()?.textContent === 'Sync history (1)');
+    button().dispatch('click');
+    await waitForHistory(() => !button());
+    assert.deepEqual(reads, ['item']);
+
+    readable = true;
+    summaries.item = { stepCount: 2, lastModifiedTime: { seconds: sec } };
+    advance(20000);
+    await runtime.refreshUsageRollup(false);
+    assert.deepEqual(reads, ['item', 'item'], 'passive refresh must not be blocked by manualFailedUsage');
+    assert.equal(runtime.usageRecords.get('item')?.calls, 1);
+  }
+
+  // 2. Switching homeLayout away from studio while first passive batch is in-flight stops remaining passive batches.
+  {
+    const summaries = {}, reads = [], pending = [];
+    const svc = {
+      async getCascadeTrajectory({ cascadeId }) {
+        reads.push(cascadeId);
+        await new Promise((resolve) => pending.push(resolve));
+        return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+      },
+    };
+    const { runtime, sec } = historySyncHarness(svc, summaries);
+    for (let i = 0; i < 6; i++) summaries[`p${i}`] = { stepCount: 2, lastModifiedTime: { seconds: sec - i } };
+    runtime.syncGreeting(true);
+    await waitForHistory(() => pending.length === 2);
+    runtime.cfg.homeLayout = 'classic';
+    runtime.unmountPanelSeat();
+    while (pending.length) pending.shift()();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(reads, ['p0', 'p1'], 'closing Studio Home must prevent subsequent passive RPC batches');
+  }
+
+  // 3. Two runtimes sharing localStorage preserve each other's saved conversations,
+  //    never overwrite newer disk usage when only toggling deleted, and never resurrect pruned records.
+  {
+    const { sandbox: { localStorage: sharedStorage } } = createPassiveQuotaSandbox({});
+    sharedStorage.setItem(rollupKey, JSON.stringify({
+      sharedChat: { cascadeId: 'sharedChat', calls: 10, days: { '2026-12-06': { total: 100 } }, lastModifiedSec: 1000 },
+      prunedByA: { cascadeId: 'prunedByA', calls: 1, days: { '2026-12-01': { total: 10 } }, lastModifiedSec: 100, deleted: true },
+      prunedActiveByA: { cascadeId: 'prunedActiveByA', calls: 2, days: { '2026-12-01': { total: 20 } }, lastModifiedSec: 120 },
+    }));
+    const summariesA = {
+      winA: { stepCount: 500, lastModifiedTime: { seconds: 1796600000 } },
+      sharedChat: { stepCount: 500, lastModifiedTime: { seconds: 1796600020 } },
+    };
+    const summariesB = {
+      winB: { stepCount: 500, lastModifiedTime: { seconds: 1796600010 } },
+    };
+    const svc = {
+      async getCascadeTrajectory() {
+        return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+      },
+    };
+    const a = rendererHarness({ svc, summaries: summariesA, storage: sharedStorage, usage: usageCore });
+    const b = rendererHarness({ svc, summaries: summariesB, storage: sharedStorage, usage: usageCore });
+    await a.runtime.fetchActiveConvo('winA');
+    // Simulate Window A updating sharedChat to 80 calls and pruning prunedByA & prunedActiveByA on disk.
+    const onDisk = JSON.parse(sharedStorage.getItem(rollupKey));
+    onDisk.sharedChat = { ...onDisk.sharedChat, calls: 80, lastModifiedSec: 2000 };
+    delete onDisk.prunedByA;
+    delete onDisk.prunedActiveByA;
+    sharedStorage.setItem(rollupKey, JSON.stringify(onDisk));
+
+    // Window B marks sharedChat & prunedActiveByA deleted (missing from summariesB) and saves winB.
+    // Because Window A already updated sharedChat on disk to a newer revision (lastModifiedSec: 2000, calls: 80),
+    // Window B's stale deleted flag observation must be rejected so active records are never wrongly deleted.
+    await b.runtime.refreshUsageRollup(true);
+    await b.runtime.fetchActiveConvo('winB');
+    const saved = JSON.parse(sharedStorage.getItem(rollupKey));
+    assert.deepEqual(Object.keys(saved).sort(), ['sharedChat', 'winA', 'winB']);
+    assert.equal(saved.sharedChat.calls, 80, 'deleted flag patch must preserve newer usage count on disk');
+    assert.equal(saved.sharedChat.deleted, undefined, 'stale window observation must not mark newer disk record deleted');
+    assert.equal(Object.hasOwn(saved, 'prunedByA'), false, 'unrelated save must not resurrect record pruned by another window');
+    assert.equal(Object.hasOwn(saved, 'prunedActiveByA'), false, 'deleted flag patch must not resurrect record pruned by another window');
+
+    // A window that observes the current revision (lastModifiedSec: 2000, calls: 80) CAN mark it deleted.
+    const c = rendererHarness({ svc, summaries: summariesB, storage: sharedStorage, usage: usageCore });
+    await c.runtime.refreshUsageRollup(true);
+    const savedAfterCurrent = JSON.parse(sharedStorage.getItem(rollupKey));
+    assert.equal(savedAfterCurrent.sharedChat.calls, 80);
+    assert.equal(savedAfterCurrent.sharedChat.deleted, true);
+  }
+
+  // 4. Midnight date rollover invalidates both rollup aggregation cache and non-forced renderHomePanel DOM.
+  {
+    let aggCalls = 0;
+    const usage = {
+      ...usageCore,
+      aggregateUsageRollup: (...args) => {
+        aggCalls++;
+        return usageCore.aggregateUsageRollup(...args);
+      },
+    };
+    const { sandbox, body } = createPassiveQuotaSandbox({});
+    const home = body.appendChild(sandbox.document.createElement('div'));
+    home.className = 'agy-home';
+    home.appendChild(sandbox.document.createElement('div')).setAttribute('data-testid', 'home-greeting');
+    const svc = { async getCascadeTrajectory() { return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } }; } };
+    const { runtime, advance } = rendererHarness({ svc, summaries: {}, dom: sandbox.document, usage });
+    runtime.syncGreeting(true);
+    Object.defineProperty(runtime.panelEl, 'childElementCount', { get() { return this.children.length; }, configurable: true });
+    const before = aggCalls;
+    runtime.renderHomePanel(false);
+    assert.equal(aggCalls, before, 'same-day render reuses cached aggregation');
+    const lastCellBefore = runtime.panelEl.querySelectorAll('.ag-cs-home-heat-cell').at(-1)?.getAttribute('data-tip');
+    advance(24 * 3600 * 1000);
+    runtime.renderHomePanel(false);
+    assert.equal(aggCalls, before + 1, 'next local day invalidates rollup aggregation cache');
+    const lastCellAfter = runtime.panelEl.querySelectorAll('.ag-cs-home-heat-cell').at(-1)?.getAttribute('data-tip');
+    assert.notEqual(lastCellAfter, lastCellBefore, 'non-forced renderHomePanel refreshes heatmap date across midnight');
+  }
+});
+
 test('HUD bounds child reads, preserves order/turn payloads, and reuses unchanged massive analysis', async () => {
   let childActive = 0, peak = 0, main = 0;
   const reads = [], summaries = { main: { stepCount: 5000, status: 1 } };
@@ -1523,4 +2096,495 @@ test('overlapping full trajectory reads share only within a host service and rel
   assert.equal(first, 1); assert.equal(second, 1);
   await read(hooks);
   assert.equal(first, 2);
+});
+
+test('usage-core parses Connect-JSON chatModel metadata and interpolates multi-day timestamps', () => {
+  const c0 = Date.UTC(2026, 11, 5, 10, 0, 0);
+  const c1 = Date.UTC(2026, 11, 6, 10, 0, 0);
+  const rec = usageCore.analyzeTrajectoryForUsage(
+    {
+      trajectory: {
+        cascadeId: 'arch-1',
+        steps: [],
+        generatorMetadata: [
+          {
+            chatModel: {
+              model: 'MODEL_PLACEHOLDER_M417',
+              modelDisplayName: 'Gemini 4 Argon (High)',
+              usage: { inputTokens: '1000', outputTokens: '200', cacheReadTokens: '3000', cacheWriteTokens: '0' },
+            },
+          },
+          {
+            chatModel: {
+              model: 'MODEL_PLACEHOLDER_M417',
+              modelDisplayName: 'Gemini 4 Argon (High)',
+              usage: { inputTokens: '2000', outputTokens: '400', cacheReadTokens: '6000', cacheWriteTokens: '0' },
+            },
+          },
+        ],
+      },
+    },
+    { createdTime: new Date(c0).toISOString(), lastModifiedTime: new Date(c1).toISOString(), stepCount: 12000 },
+    'arch-1'
+  );
+  assert.equal(rec.calls, 2);
+  const dayKeys = Object.keys(rec.days).sort();
+  assert.equal(dayKeys.length, 2, 'multi-day metadata-only conversation distributes across createdTime..lastModifiedTime');
+  const total = Object.values(rec.days).reduce((acc, d) => acc + d.total, 0);
+  assert.equal(total, 12600);
+  assert.ok(rec.days[dayKeys[0]].models['Gemini 4 Argon (High)']);
+
+  // Prototype-polluting model names normalize to 'unknown' safely
+  const protoRec = usageCore.analyzeTrajectoryForUsage(
+    {
+      trajectory: {
+        cascadeId: 'proto-1',
+        steps: [],
+        generatorMetadata: [
+          { chatModel: { modelDisplayName: '__proto__', usage: { inputTokens: '10', outputTokens: '5' } } },
+          { chatModel: { modelDisplayName: 'constructor', usage: { inputTokens: '20', outputTokens: '5' } } },
+        ],
+      },
+    },
+    { lastModifiedTime: new Date(c1).toISOString(), stepCount: 2 },
+    'proto-1'
+  );
+  const protoDay = Object.values(protoRec.days)[0];
+  assert.equal(protoDay.models.unknown.total, 40);
+  assert.equal(({}).total, undefined);
+});
+
+test('persistent usage-cache.json merges deltas safely across restarts and listLocalConversationFiles never opens db contents', async (t) => {
+  const tmpRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-usage-cache-')));
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+  const cacheFile = path.join(tmpRoot, 'usage-cache.json');
+  const convDir = path.join(tmpRoot, 'conversations');
+  fs.mkdirSync(convDir, { recursive: true });
+
+  const idA = '05da112f-21dc-4106-93a9-9972d604825c';
+  const idB = '30ce55a6-03ff-42be-9dde-6fc1c92bd78a';
+  // Write non-SQLite garbage bytes to verify listLocalConversationFiles ONLY reads directory metadata.
+  fs.writeFileSync(path.join(convDir, idA + '.db'), 'not-a-sqlite-file');
+  fs.writeFileSync(path.join(convDir, idB + '.pb'), 'not-a-protobuf');
+  fs.writeFileSync(path.join(convDir, 'ignore-me.txt'), 'x');
+  fs.writeFileSync(path.join(convDir, idA + '.db-wal'), 'wal');
+
+  const files = cdp.listLocalConversationFiles(convDir);
+  assert.deepEqual(files.map((f) => f.id).sort(), [idA, idB]);
+  assert.ok(files.every((f) => f.mtimeSec > 0 && f.size > 0));
+
+  const recA = {
+    cascadeId: idA,
+    stepCount: 17790,
+    summaryStepCount: 17790,
+    lastModifiedSec: 1796500000,
+    subagent: false,
+    calls: 5648,
+    homeVersion: '17790|1796500000|1|false',
+    days: {
+      '2026-12-06': {
+        calls: 5648, input: 1000, output: 200, cacheRead: 5000, cacheWrite: 0, total: 6200,
+        hours: Array.from({ length: 24 }, (_, h) => (h === 10 ? 5648 : 0)),
+        models: { 'Gemini 4 Argon (High)': { input: 1000, output: 200, cacheRead: 5000, cacheWrite: 0, total: 6200, calls: 5648 } },
+      },
+    },
+  };
+  await cdp.mergeAndSaveUsageCache({
+    upsert: { [idA]: recA, __proto__: { polluted: true } },
+  }, cacheFile);
+
+  // Unversioned or stale deleted flag must NOT mark an active record deleted or trigger tombstone pruning.
+  await cdp.mergeAndSaveUsageCache({
+    deletedFlags: { [idA]: true, [idB]: true },
+  }, cacheFile);
+  assert.equal(cdp.readUsageCache(cacheFile)[idA]?.deleted, undefined, 'unversioned deleted=true must be rejected');
+  await cdp.mergeAndSaveUsageCache({
+    deletedFlags: { [idA]: { deleted: true, lastModifiedSec: recA.lastModifiedSec - 10, calls: recA.calls } },
+  }, cacheFile);
+  assert.equal(cdp.readUsageCache(cacheFile)[idA]?.deleted, undefined, 'stale deleted=true must be rejected');
+
+  // Versioned deleted flag patch matching current revision applies only to existing keys and preserves counts.
+  await cdp.mergeAndSaveUsageCache({
+    deletedFlags: {
+      [idA]: { deleted: true, lastModifiedSec: recA.lastModifiedSec, calls: recA.calls },
+      [idB]: { deleted: true, lastModifiedSec: recA.lastModifiedSec, calls: 1 },
+    },
+  }, cacheFile);
+
+  // Stale upsert (fewer calls / older lastModifiedSec) cannot downgrade newer disk record
+  await cdp.mergeAndSaveUsageCache({
+    upsert: { [idA]: { ...recA, calls: 5, lastModifiedSec: 1796400000 } },
+  }, cacheFile);
+
+  const loaded = cdp.readUsageCache(cacheFile);
+  assert.deepEqual(Object.keys(loaded), [idA]);
+  assert.equal(loaded[idA].deleted, true);
+  assert.equal(loaded[idA].calls, 5648);
+  assert.equal(({}).polluted, undefined);
+
+  // Active (non-deleted) record with calls cannot be erased by stale removed[]
+  await cdp.mergeAndSaveUsageCache({ deletedFlags: { [idA]: { deleted: false, lastModifiedSec: recA.lastModifiedSec, calls: recA.calls } } }, cacheFile);
+  await cdp.mergeAndSaveUsageCache({ removed: [{ id: idA, lastModifiedSec: recA.lastModifiedSec, calls: recA.calls }] }, cacheFile);
+  assert.equal(cdp.readUsageCache(cacheFile)[idA]?.calls, 5648);
+
+  // Stale deletion in a full 2000-deleted cache cannot prune an active record into a tombstone
+  const fullDeletedUpsert = {};
+  for (let i = 0; i < 2000; i += 1) {
+    const cid = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+    fullDeletedUpsert[cid] = { ...recA, cascadeId: cid, lastModifiedSec: recA.lastModifiedSec + 100 + i, deleted: true };
+  }
+  await cdp.mergeAndSaveUsageCache({ upsert: fullDeletedUpsert }, cacheFile);
+  await cdp.mergeAndSaveUsageCache({ deletedFlags: { [idA]: { deleted: true, lastModifiedSec: recA.lastModifiedSec - 1, calls: recA.calls } } }, cacheFile);
+  assert.equal(cdp.readUsageCache(cacheFile)[idA]?.calls, 5648, 'stale deleted flag must not prune active record at 2000-deleted cap');
+  assert.equal(cdp.readUsageCache(cacheFile)[idA]?.deleted, undefined);
+
+  // Removing a deleted record with current revision records a tombstone so a stale upsert cannot resurrect it
+  await cdp.mergeAndSaveUsageCache({ deletedFlags: { [idA]: { deleted: true, lastModifiedSec: recA.lastModifiedSec, calls: recA.calls } } }, cacheFile);
+  await cdp.mergeAndSaveUsageCache({ removed: [{ id: idA, lastModifiedSec: recA.lastModifiedSec, calls: recA.calls }] }, cacheFile);
+  assert.equal(Object.hasOwn(cdp.readUsageCache(cacheFile), idA), false);
+  await cdp.mergeAndSaveUsageCache({ upsert: { [idA]: { ...recA, calls: 5 } } }, cacheFile);
+  assert.equal(Object.hasOwn(cdp.readUsageCache(cacheFile), idA), false, 'stale upsert must not resurrect tombstoned record');
+  // Genuinely newer timestamp clears tombstone and saves
+  await cdp.mergeAndSaveUsageCache({ upsert: { [idA]: { ...recA, lastModifiedSec: recA.lastModifiedSec + 10 } } }, cacheFile);
+  assert.equal(cdp.readUsageCache(cacheFile)[idA]?.calls, 5648);
+
+  // Corrupt JSON on disk fails merge strictly without overwriting existing file contents
+  const corruptFile = path.join(tmpRoot, 'corrupt-usage-cache.json');
+  fs.writeFileSync(corruptFile, '{corrupt', 'utf8');
+  await assert.rejects(() => cdp.mergeAndSaveUsageCache({ upsert: { [idA]: recA } }, corruptFile));
+  assert.equal(fs.readFileSync(corruptFile, 'utf8'), '{corrupt', 'failed read must never overwrite disk cache');
+
+  // Binding roundtrip over trusted CDP context (and rejection of arbitrary non-host route)
+  const baseUrl = 'https://127.0.0.1:4123/';
+  let frameUrl = baseUrl;
+  const events = new Map();
+  const evals = [];
+  const session = {
+    on: (name, cb) => events.set(name, cb),
+    send: async (method, params) => {
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', loaderId: 'L1', url: frameUrl } } };
+      evals.push(params.expression);
+      return {};
+    },
+  };
+  const trustedSource = cdp.trackBindingSource(session, { type: 'page', url: baseUrl, title: 'Antigravity', webSocketDebuggerUrl: 'fixture' });
+  events.get('Runtime.executionContextCreated')({ context: { id: 3, uniqueId: 'u-3', auxData: { isDefault: true, frameId: 'main' } } });
+
+  await cdp.handleUsageCacheBinding({
+    msg: { action: 'usageCacheLoad', requestId: 'req-load-1' },
+    session, executionContextId: 3, trustedSource, enabled: () => true,
+    config: () => ({ homeLayout: 'studio' }),
+    usageCacheFile: cacheFile, conversationsDir: convDir,
+  });
+  await cdp.handleUsageCacheBinding({
+    msg: { action: 'listLocalConversations', requestId: 'req-list-1' },
+    session, executionContextId: 3, trustedSource, enabled: () => true,
+    config: () => ({ homeLayout: 'studio' }),
+    usageCacheFile: cacheFile, conversationsDir: convDir,
+  });
+  // Disabling Studio Home blocks all usage-cache bridge operations (load, save, listLocal)
+  for (const action of ['usageCacheLoad', 'usageCacheSave', 'listLocalConversations']) {
+    await cdp.handleUsageCacheBinding({
+      msg: { action, requestId: 'req-home-off-' + action, upsert: { [idB]: recA } },
+      session, executionContextId: 3, trustedSource, enabled: () => true,
+      config: () => ({ homeLayout: 'off' }),
+      usageCacheFile: cacheFile, conversationsDir: convDir,
+    });
+  }
+  frameUrl = 'https://127.0.0.1:4123/preview/untrusted';
+  await cdp.handleUsageCacheBinding({
+    msg: { action: 'usageCacheLoad', requestId: 'req-blocked' },
+    session, executionContextId: 3, trustedSource, enabled: () => true,
+    config: () => ({ homeLayout: 'studio' }),
+    usageCacheFile: cacheFile, conversationsDir: convDir,
+  });
+  assert.equal(evals.length, 2);
+  assert.match(evals[0], /onUsageCacheResult/);
+  assert.match(evals[0], new RegExp(idA));
+  assert.match(evals[1], new RegExp(idB));
+  assert.equal(Object.hasOwn(cdp.readUsageCache(cacheFile), idB), false, 'disabled Home must not persist writes');
+});
+
+test('disabling homeLayout stops renderer usage-cache loads, inspector writes, and cancels pending persistence', async () => {
+  const bridgeCalls = [];
+  const storage = new Map();
+  const svc = {
+    async getCascadeTrajectory() {
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
+  };
+  const h = rendererHarness({
+    svc,
+    summaries: { active1: { stepCount: 2, lastModifiedTime: { seconds: 1796600100 } } },
+    storage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    usage: usageCore,
+    cfg: { homeLayout: 'off', binding: '__agCsTestUsage' },
+    win: { __agCsTestUsage: (raw) => bridgeCalls.push(JSON.parse(raw)) },
+  });
+  await h.runtime.ensurePersistentUsageCacheLoaded();
+  await h.runtime.refreshLocalConversationFiles(true);
+  await h.runtime.fetchActiveConvo('active1');
+  assert.equal(bridgeCalls.length, 0, 'homeLayout=off must never call usageCacheLoad/Save/listLocal');
+  assert.equal(storage.size, 0, 'homeLayout=off must not write localStorage usage rollup');
+});
+
+test('nonempty partial Home summary preserves active local (incomplete scan) and cloud (even after complete local scan) records at 2000-deleted cap', async () => {
+  const activeLocalId = '11111111-1111-4111-8111-111111111111';
+  const activeCloudId = '33333333-3333-4333-8333-333333333333';
+  const unrelatedId = '22222222-2222-4222-8222-222222222222';
+  const baseRec = {
+    stepCount: 20,
+    summaryStepCount: 20,
+    lastModifiedSec: 1796600000,
+    subagent: false,
+    calls: 12,
+    days: { '2026-12-07': { calls: 12, input: 100, output: 50, cacheRead: 0, cacheWrite: 0, total: 150, hours: Array(24).fill(0), models: {} } },
+  };
+  const disk = {
+    [activeLocalId]: { ...baseRec, cascadeId: activeLocalId },
+    [activeCloudId]: { ...baseRec, cascadeId: activeCloudId, cloud: true },
+  };
+  for (let i = 0; i < 2000; i += 1) {
+    const cid = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+    disk[cid] = { ...baseRec, cascadeId: cid, lastModifiedSec: 1796600100 + i, deleted: true };
+  }
+  const savedDeltas = [];
+  let loadedCount = 0;
+  let rt = null;
+  const h = rendererHarness({
+    svc: { async getCascadeTrajectory() { return null; } },
+    summaries: { [unrelatedId]: { stepCount: 1, lastModifiedTime: { seconds: 1796600500 } } },
+    usage: usageCore,
+    cfg: { homeLayout: 'studio', binding: '__agCsPartialCheck' },
+    win: {
+      __agCsPartialCheck: (raw) => {
+        const msg = JSON.parse(raw);
+        if (msg.action === 'usageCacheLoad') {
+          loadedCount += 1;
+          queueMicrotask(() => rt?.onUsageCacheResult({ requestId: msg.requestId, action: 'load', ok: true, records: disk }));
+        } else if (msg.action === 'listLocalConversations') {
+          queueMicrotask(() => rt?.onUsageCacheResult({
+            requestId: msg.requestId, action: 'listLocal', ok: true, complete: true,
+            files: [{ id: activeLocalId, mtimeSec: 1796600000, size: 1024 }],
+          }));
+        } else if (msg.action === 'usageCacheSave') {
+          savedDeltas.push(msg);
+          queueMicrotask(() => rt?.onUsageCacheResult({ requestId: msg.requestId, action: 'save', ok: true, count: Object.keys(disk).length }));
+        }
+      },
+    },
+  });
+  rt = h.runtime;
+  // Intentionally leave cloudOnlyCascadeIds empty to verify cold-restart cloud detection via persisted rec.cloud.
+  // Also verify sanitizeUsageCacheRecord and disk upsert preserve cloud=true even when an unhydrated window upserts without cloud metadata.
+  const tmpCloudDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cs-cloud-cache-'));
+  try {
+    const tmpCloudFile = path.join(tmpCloudDir, 'usage-cache.json');
+    await cdp.mergeAndSaveUsageCache({ upsert: { [activeCloudId]: disk[activeCloudId] } }, tmpCloudFile);
+    assert.equal(cdp.readUsageCache(tmpCloudFile)[activeCloudId]?.cloud, true, 'disk cache must preserve cloud=true');
+    await cdp.mergeAndSaveUsageCache({
+      upsert: { [activeCloudId]: { ...baseRec, cascadeId: activeCloudId, lastModifiedSec: 1796600050, calls: 15 } },
+    }, tmpCloudFile);
+    const mergedCloud = cdp.readUsageCache(tmpCloudFile)[activeCloudId];
+    assert.equal(mergedCloud?.calls, 15);
+    assert.equal(mergedCloud?.cloud, true, 'disk upsert without cloud metadata must preserve existing cloud=true');
+  } finally {
+    fs.rmSync(tmpCloudDir, { recursive: true, force: true });
+  }
+
+  // 1. Before local directory scan completes: neither active local nor active cloud record may be marked deleted
+  await h.runtime.refreshUsageRollup(true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(loadedCount, 1, 'persistent usage cache must actually load before checking deletion gate');
+  assert.ok(h.runtime.usageRecords.has(activeLocalId), 'active local record must be loaded into usageRecords');
+  assert.ok(h.runtime.usageRecords.has(activeCloudId), 'active cloud record must be loaded into usageRecords');
+  assert.equal(h.runtime.usageRecords.get(activeLocalId).deleted, undefined, 'local record stays active while local inventory is incomplete');
+  assert.equal(h.runtime.usageRecords.get(activeCloudId).deleted, undefined, 'cloud record stays active under partial summary');
+
+  // 2. Refresh cloud record via recordActiveUsage WITHOUT cloud metadata, then run complete local scan + partial summary
+  h.runtime.recordActiveUsage(
+    activeCloudId,
+    { ...baseRec, cascadeId: activeCloudId, lastModifiedSec: 1796600060, calls: 16 },
+    { stepCount: 24, lastModifiedTime: { seconds: 1796600060 } }
+  );
+  assert.equal(h.runtime.usageRecords.get(activeCloudId)?.cloud, true, 'renderer usage update without cloud metadata must carry forward cloud=true');
+  assert.ok(h.runtime.usageRecords.get(activeCloudId)?.homeVersion?.endsWith('|true'));
+
+  // 3. Even after a complete local directory scan finishes: absent cloud record must STILL stay active
+  await h.runtime.refreshLocalConversationFiles(true);
+  await h.runtime.refreshUsageRollup(true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(h.runtime.usageRecords.get(activeLocalId).deleted, undefined, 'local record present on disk stays active');
+  assert.equal(h.runtime.usageRecords.get(activeCloudId).deleted, undefined, 'cloud record stays active after refresh without cloud metadata + complete local inventory');
+  const emittedDelete = savedDeltas.some((d) =>
+    d.deletedFlags && (Object.hasOwn(d.deletedFlags, activeLocalId) || Object.hasOwn(d.deletedFlags, activeCloudId))
+  );
+  assert.equal(emittedDelete, false, 'partial summary must never emit deletedFlags for active local or cloud records');
+
+  // 4. Refresh BEFORE hydration (same revision without cloud metadata) -> hydrate -> complete local scan + partial summary
+  const tmpPreDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cs-pre-hydrate-'));
+  try {
+    const preFile = path.join(tmpPreDir, 'usage-cache.json');
+    await cdp.mergeAndSaveUsageCache({ upsert: disk }, preFile);
+    let rt2 = null;
+    const h2 = rendererHarness({
+      svc: { async getCascadeTrajectory() { return null; } },
+      summaries: { [unrelatedId]: { stepCount: 1, lastModifiedTime: { seconds: 1796600500 } } },
+      usage: usageCore,
+      cfg: { homeLayout: 'studio', binding: '__agCsPreHydrate' },
+      win: {
+        __agCsPreHydrate: (raw) => {
+          const msg = JSON.parse(raw);
+          queueMicrotask(async () => {
+            if (msg.action === 'usageCacheLoad') {
+              rt2?.onUsageCacheResult({ requestId: msg.requestId, action: 'load', ok: true, records: cdp.readUsageCache(preFile) });
+            } else if (msg.action === 'listLocalConversations') {
+              rt2?.onUsageCacheResult({
+                requestId: msg.requestId, action: 'listLocal', ok: true, complete: true,
+                files: [{ id: activeLocalId, mtimeSec: 1796600000, size: 1024 }],
+              });
+            } else if (msg.action === 'usageCacheSave') {
+              const r = await cdp.mergeAndSaveUsageCache(msg, preFile);
+              rt2?.onUsageCacheResult({ requestId: msg.requestId, action: 'save', ok: r.ok, count: r.count });
+            }
+          });
+        },
+      },
+    });
+    rt2 = h2.runtime;
+    // Unhydrated window refreshes activeCloudId WITHOUT cloud metadata
+    h2.runtime.recordActiveUsage(
+      activeCloudId,
+      { ...baseRec, cascadeId: activeCloudId, lastModifiedSec: 1796600080, calls: 18 },
+      { stepCount: 25, lastModifiedTime: { seconds: 1796600080 } }
+    );
+    await new Promise((r) => setTimeout(r, 25));
+    // Now hydrate the same revision from disk (which preserved cloud=true), scan local files, and run partial summary
+    await h2.runtime.ensurePersistentUsageCacheLoaded();
+    assert.equal(h2.runtime.usageRecords.get(activeCloudId)?.cloud, true, 'hydration must merge cloud=true even when timestamp/calls match');
+    await h2.runtime.refreshLocalConversationFiles(true);
+    await h2.runtime.refreshUsageRollup(true);
+    await new Promise((r) => setTimeout(r, 25));
+    const finalDisk = cdp.readUsageCache(preFile);
+    assert.equal(finalDisk[activeCloudId]?.cloud, true, 'cloud record survives on disk after pre-hydration refresh + partial summary');
+    assert.equal(finalDisk[activeCloudId]?.deleted, undefined);
+    // Direct disk merge must also reject inferred deletion/removal of known cloud records
+    await cdp.mergeAndSaveUsageCache({
+      deletedFlags: { [activeCloudId]: { deleted: true, lastModifiedSec: 1796600080, calls: 18 } },
+      removed: [{ id: activeCloudId, lastModifiedSec: 1796600080, calls: 18 }],
+    }, preFile);
+    assert.equal(cdp.readUsageCache(preFile)[activeCloudId]?.deleted, undefined, 'disk merge rejects inferred cloud deletion/removal');
+  } finally {
+    fs.rmSync(tmpPreDir, { recursive: true, force: true });
+  }
+});
+
+test('renderer hydrates from persistent usage-cache.json across port changes and syncs orphan/large db via light metadata RPC', async () => {
+  const orphanId = '30ce55a6-03ff-42be-9dde-6fc1c92bd78a';
+  const persistedId = '05da112f-21dc-4106-93a9-9972d604825c';
+  const disk = {
+    [persistedId]: {
+      cascadeId: persistedId,
+      stepCount: 50,
+      summaryStepCount: 50,
+      lastModifiedSec: 1796550000,
+      subagent: false,
+      calls: 10,
+      homeVersion: '50|1796550000|1|false',
+      days: {
+        '2026-12-06': {
+          calls: 10, input: 500, output: 100, cacheRead: 1000, cacheWrite: 0, total: 1600,
+          hours: Array.from({ length: 24 }, (_, h) => (h === 12 ? 10 : 0)),
+          models: { 'Gemini 4': { input: 500, output: 100, cacheRead: 1000, cacheWrite: 0, total: 1600, calls: 10 } },
+        },
+      },
+    },
+  };
+  const savedPayloads = [];
+  const lightCalls = [];
+  const fullCalls = [];
+  const svc = {
+    async getCascadeTrajectory({ cascadeId }) {
+      fullCalls.push(cascadeId);
+      throw new Error('must not call full getCascadeTrajectory on orphan/large db');
+    },
+    async getCascadeTrajectoryGeneratorMetadata({ cascadeId, pageToken }) {
+      lightCalls.push([cascadeId, pageToken || '']);
+      if (!pageToken) {
+        return {
+          generatorMetadata: [
+            {
+              chatModel: {
+                modelDisplayName: 'Gemini 4 Argon (High)',
+                usage: { inputTokens: '4000', outputTokens: '500', cacheReadTokens: '10000', cacheWriteTokens: '0' },
+              },
+            },
+          ],
+          nextPageToken: 'p2',
+        };
+      }
+      return {
+        generatorMetadata: [
+          {
+            chatModel: {
+              modelDisplayName: 'Gemini 4 Argon (High)',
+              usage: { inputTokens: '2000', outputTokens: '300', cacheReadTokens: '5000', cacheWriteTokens: '0' },
+            },
+          },
+        ],
+      };
+    },
+  };
+  const { sandbox, body } = createPassiveQuotaSandbox({});
+  const { document, localStorage: storage } = sandbox;
+  const visibility = new EventTarget();
+  document.addEventListener = visibility.addEventListener.bind(visibility);
+  document.removeEventListener = visibility.removeEventListener.bind(visibility);
+  const home = body.appendChild(document.createElement('div'));
+  home.className = 'agy-home';
+  home.appendChild(document.createElement('div')).setAttribute('data-testid', 'home-greeting');
+  const usage = {
+    ...usageCore,
+    aggregateUsageRollup: (...args) => usageCore.aggregateUsageRollup(...args, new Date(Date.UTC(2026, 11, 6, 12, 30))),
+  };
+  let runtimeRef = null;
+  const mockWin = {
+    __agClaudeStudioSetting: (raw) => {
+      const msg = JSON.parse(raw);
+      queueMicrotask(() => {
+        if (msg.action === 'usageCacheLoad') {
+          runtimeRef?.onUsageCacheResult({ requestId: msg.requestId, action: 'load', ok: true, records: disk });
+        } else if (msg.action === 'listLocalConversations') {
+          runtimeRef?.onUsageCacheResult({
+            requestId: msg.requestId, action: 'listLocal', ok: true,
+            files: [{ id: orphanId, mtimeSec: 1796560000, size: 324 * 1024 * 1024 }],
+          });
+        } else if (msg.action === 'usageCacheSave') {
+          savedPayloads.push(msg);
+          runtimeRef?.onUsageCacheResult({ requestId: msg.requestId, action: 'save', ok: true, count: Object.keys(msg.upsert || {}).length });
+        }
+      });
+    },
+  };
+  const { runtime } = rendererHarness({ svc, summaries: {}, storage, usage, dom: document, win: mockWin });
+  runtime.cfg.binding = '__agClaudeStudioSetting';
+  runtimeRef = runtime;
+  // Fresh port: localStorage is empty, but usage-cache.json hydrates persistedId and discovers orphanId!
+  runtime.syncGreeting(true);
+  await waitForHistory(() => runtime.usageRecords.has(persistedId));
+  const btn = () => runtime.panelEl?.querySelector('.ag-cs-home-history-sync');
+  await waitForHistory(() => btn()?.textContent === 'Sync history (1)');
+  assert.deepEqual(fullCalls, [], 'passive Home refresh never reads orphan local db');
+
+  // Manual click syncs orphanId via paginated light metadata RPC and persists delta via usageCacheSave!
+  btn().dispatch('click');
+  await waitForHistory(() => runtime.usageRecords.has(orphanId) && savedPayloads.some((p) => p.upsert?.[orphanId]));
+  assert.deepEqual(lightCalls, [[orphanId, ''], [orphanId, 'p2']]);
+  assert.deepEqual(fullCalls, []);
+  assert.equal(runtime.usageRecords.get(orphanId).calls, 2);
+  assert.equal(runtime.usageRecords.get(orphanId).orphanLocal, true);
 });

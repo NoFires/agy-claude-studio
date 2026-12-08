@@ -127,7 +127,7 @@ test('buildInjectExpression and buildConfigScriptExpression share identical earl
   }
 });
 
-test('native C# watcher embeds the same early frame skip guard in both inject and config scripts', () => {
+test('C# CDP client embeds the same early frame skip guard in both inject and config scripts', () => {
   assert.ok(csClient.includes('FrameEarlySkipGuardJs'), 'CdpClient.cs must define FrameEarlySkipGuardJs');
   assert.ok(csClient.includes('if (shouldSkipEarlyFrame) return null;'), 'CdpClient.cs BuildConfigScriptExpression must early-skip');
   assert.ok(csClient.includes("if (shouldSkipEarlyFrame) return { version:"), 'CdpClient.cs BuildInjectExpression must early-skip');

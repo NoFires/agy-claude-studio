@@ -74,6 +74,7 @@ function createMiniDom() {
   function makeEl(tag, { id = '', className = '', attrs = {}, text = '' } = {}) {
     const classes = new Set(String(className || '').split(/\s+/).filter(Boolean));
     const attrMap = new Map(Object.entries(attrs));
+    const listeners = new Map();
     if (id) attrMap.set('id', id);
     const el = {
       tagName: tag.toUpperCase(),
@@ -170,8 +171,14 @@ function createMiniDom() {
       querySelector(sel) {
         return this.querySelectorAll(sel)[0] || null;
       },
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener(name, fn) {
+        if (!listeners.has(name)) listeners.set(name, new Set());
+        listeners.get(name).add(fn);
+      },
+      removeEventListener(name, fn) { listeners.get(name)?.delete(fn); },
+      click() { for (const fn of listeners.get('click') || []) fn({ target: this, stopPropagation() {} }); },
+      focus() {},
+
       getBoundingClientRect: () => ({ top: 0, left: 0, right: 200, bottom: 30, width: 200, height: 30 }),
     };
     return el;
@@ -357,27 +364,40 @@ test('runtime Plan A matrix toggles data-ag-cs-native-ctx-ring and Studio ring c
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(dom.docEl.getAttribute('data-ag-cs-native-ctx-ring'), 'hide');
 
-    // 4b. context + auto / context + true -> native ALWAYS hidden to avoid duplicate context rings
+    // 4b. context + auto (including legacy true) -> native can be shown beside the Studio ring
     dom.sandbox.window.__agClaudeStudio.refreshConfig({ ringMode: 'context', nativeContextRing: 'auto' });
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(dom.docEl.getAttribute('data-ag-cs-native-ctx-ring'), 'hide');
+    assert.equal(dom.docEl.getAttribute('data-ag-cs-native-ctx-ring'), 'show');
     assert.equal(footer.querySelector('.ag-cs-context-ring')?.getAttribute('data-ring-mode'), 'context');
     assert.equal(footer.querySelector('.ag-cs-context-ring')?.getAttribute('data-ring-display'), 'remaining');
 
     dom.sandbox.window.__agClaudeStudio.refreshConfig({ ringMode: 'context', nativeContextRing: true });
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(dom.docEl.getAttribute('data-ag-cs-native-ctx-ring'), 'hide');
+    assert.equal(dom.docEl.getAttribute('data-ag-cs-native-ctx-ring'), 'show');
 
-    // 4c. context-used + auto / context-used + true -> native ALWAYS hidden to avoid duplicate context rings
-    dom.sandbox.window.__agClaudeStudio.refreshConfig({ ringMode: 'context-used', nativeContextRing: 'auto' });
+    dom.sandbox.window.__agClaudeStudio.refreshConfig({ ringMode: 'context', nativeContextRing: 'hide' });
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(dom.docEl.getAttribute('data-ag-cs-native-ctx-ring'), 'hide');
+    assert.equal(nativeRing.children.length, 0, 'native React indicator is untouched');
+
+    // 4c. context-used + auto (including legacy true) -> native can be shown beside the Studio ring
+    dom.sandbox.window.__agClaudeStudio.refreshConfig({ ringMode: 'context-used', nativeContextRing: 'auto' });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(dom.docEl.getAttribute('data-ag-cs-native-ctx-ring'), 'show');
     assert.equal(footer.querySelector('.ag-cs-context-ring')?.getAttribute('data-ring-mode'), 'context');
     assert.equal(footer.querySelector('.ag-cs-context-ring')?.getAttribute('data-ring-display'), 'used');
 
     dom.sandbox.window.__agClaudeStudio.refreshConfig({ ringMode: 'context-used', nativeContextRing: true });
     await new Promise((r) => setTimeout(r, 20));
+    assert.equal(dom.docEl.getAttribute('data-ag-cs-native-ctx-ring'), 'show');
+
+    dom.sandbox.window.__agClaudeStudio.refreshConfig({ ringMode: 'context-used', nativeContextRing: 'hide' });
+    await new Promise((r) => setTimeout(r, 20));
     assert.equal(dom.docEl.getAttribute('data-ag-cs-native-ctx-ring'), 'hide');
+    dom.sandbox.window.__agClaudeStudio.refreshConfig({ inlineStats: false });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(dom.docEl.getAttribute('data-ag-cs-native-ctx-ring'), 'show', 'inline stats disabled leaves native control alone');
+    dom.sandbox.window.__agClaudeStudio.refreshConfig({ inlineStats: true });
 
     // 5. ringMode=off -> native shown regardless of dual-ring switch, Studio ring removed, inline stats preserved
     dom.sandbox.window.__agClaudeStudio.refreshConfig({ ringMode: 'off', nativeContextRing: 'hide' });
@@ -397,6 +417,168 @@ test('runtime Plan A matrix toggles data-ag-cs-native-ctx-ring and Studio ring c
   } finally {
     dom.cleanup();
   }
+});
+
+test('native context enhancements follow host values and open panels, without changing indicator children or click behavior', async () => {
+  const dom = createMiniDom();
+  const pct = 'data-ag-cs-native-ctx-pct';
+  const level = 'data-ag-cs-native-ctx-level';
+  const btnSel = '.ag-cs-native-compact';
+  const makeComposer = (label) => {
+    const box = dom.makeEl('div', { attrs: { 'data-testid': 'agent-input-box' } });
+    const card = dom.makeEl('div', { className: 'surface-composer-card' });
+    const editor = dom.makeEl('div', { attrs: { contenteditable: 'true' } });
+    const footer = dom.makeEl('div', { className: 'agy-composer-footer' });
+    const ring = dom.makeEl('button', { attrs: { 'data-testid': 'context-usage-indicator', 'aria-label': label } });
+    const graphic = dom.makeEl('svg');
+    ring.appendChild(graphic);
+    footer.appendChild(ring);
+    card.append(editor, footer);
+    box.appendChild(card);
+    dom.body.appendChild(box);
+    return { box, card, editor, ring, graphic };
+  };
+  const a = makeComposer('Context window 69% full');
+  const panel = dom.makeEl('section', { id: 'usage-pop', attrs: { 'data-testid': 'context-usage-panel' } });
+  const official = dom.makeEl('button', { text: 'Refresh' });
+  panel.appendChild(official);
+  let opens = 0;
+  a.ring.addEventListener('click', () => { opens++; if (!panel.parentElement) dom.body.appendChild(panel); });
+  // Deliver a real registered scoped observer callback without a periodic sync.
+  const subscriptions = new Map();
+  dom.sandbox.MutationObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(el, opts) { this.el = el; subscriptions.set(this, { el, opts }); }
+    disconnect() { subscriptions.delete(this); }
+  };
+  try {
+    vm.runInNewContext(cdp.buildInjectExpression({
+      ...cdp.DEFAULT_CONFIG, language: 'en', mascot: 'off', homeLayout: 'off', ringMode: 'quota', compactPreset: 'empty',
+    }), dom.sandbox);
+    const refresh = cfg => dom.sandbox.window.__agClaudeStudio.refreshConfig(cfg);
+    assert.equal(a.ring.getAttribute(pct), '69%');
+    assert.equal(a.ring.getAttribute(level), 'ok');
+    assert.deepEqual(a.ring.childNodes, [a.graphic]);
+    const watcher = [...subscriptions].find(([, { el, opts }]) =>
+      el === a.ring && opts.attributeFilter?.includes('aria-label'))?.[0];
+    assert.ok(watcher);
+    a.ring.setAttribute('aria-label', 'Context window 70% full');
+    watcher.callback([{ type: 'attributes', target: a.ring, attributeName: 'aria-label' }]);
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(a.ring.getAttribute(level), 'warn');
+    for (const [label, text, severity] of [
+      ['Context window about 90% full, compacted since the last response', '90%', 'danger'],
+      ['Context window 9% remaining', '91%', 'danger'],
+      ['上下文窗口已使用约 89%', '89%', 'warn'], ['上下文視窗已使用 90%', '90%', 'danger'],
+      ['用咗上下文窗口 15%', '15%', 'ok'], ['コンテキスト使用率 約 0%', '0%', 'ok'],
+      ['91% of the context window used', '91%', 'danger'], ['Quota 95%', null, null],
+    ]) {
+      a.ring.setAttribute('aria-label', label);
+      refresh({});
+      assert.equal(a.ring.getAttribute(pct), text, label);
+      assert.equal(a.ring.getAttribute(level), severity, label);
+    }
+    a.ring.setAttribute('aria-label', 'Context window 90% full');
+    a.ring.click();
+    const hostObserver = [...subscriptions].find(([, { el, opts }]) =>
+      el === dom.docEl && opts.subtree && opts.attributeFilter?.includes('data-active-tab-id'))[0];
+    hostObserver.callback([{ type: 'childList', target: dom.body, addedNodes: [panel], removedNodes: [] }]);
+    await new Promise(r => setTimeout(r, 30));
+    const button = panel.querySelector(btnSel);
+    assert.ok(button);
+    assert.equal(button.type, 'button');
+    assert.deepEqual(panel.children, [official, button]);
+    assert.deepEqual(a.ring.childNodes, [a.graphic]);
+    assert.equal(opens, 1);
+    refresh({});
+    assert.deepEqual(panel.children, [official, button]);
+    a.editor.textContent = 'unfinished work';
+    button.click();
+    assert.equal(a.editor.textContent, 'unfinished work');
+    a.editor.textContent = '';
+    button.click();
+    assert.equal(a.editor.textContent, '/compact');
+    // The host has converted the command into a slash chip. The same action
+    // should now insert the configured preset (and never dispatch a submit).
+    a.editor.textContent = '';
+    a.editor.appendChild(dom.makeEl('bdi', { text: '/compact' }));
+    refresh({ compactPreset: 'custom', compactCustomText: 'Keep open questions.' });
+    const commands = [];
+    dom.sandbox.document.execCommand = (name, _ui, value) => { commands.push([name, value]); return true; };
+    button.click();
+    assert.deepEqual(commands, [['insertText', ' Keep open questions.']]);
+    delete dom.sandbox.document.execCommand;
+
+    const b = makeComposer('Context window 18% full');
+    b.editor.textContent = 'other chat';
+    a.editor.textContent = '';
+    button.click(); // The previously unique portal owner is now ambiguous.
+    assert.equal(a.editor.textContent, '');
+    refresh({});
+    assert.equal(panel.querySelector(btnSel), null);
+    a.ring.setAttribute('id', 'native-A');
+    panel.setAttribute('aria-labelledby', 'native-A');
+    a.ring.setAttribute('aria-expanded', 'false');
+    refresh({});
+    assert.equal(panel.querySelector(btnSel), null, 'closed explicitly labelled owner cannot redirect to B');
+    panel.removeAttribute('aria-labelledby');
+    a.ring.setAttribute('aria-controls', panel.id);
+    refresh({});
+    assert.equal(panel.querySelector(btnSel), null, 'closed controlling owner cannot redirect to B');
+    a.ring.removeAttribute('aria-controls');
+    a.ring.removeAttribute('aria-expanded');
+    b.ring.setAttribute('aria-controls', panel.id);
+    refresh({});
+    b.editor.textContent = '';
+    panel.querySelector(btnSel).click();
+    assert.equal(b.editor.textContent, '/compact');
+    assert.equal(a.editor.textContent, '');
+    b.editor.remove();
+    panel.querySelector(btnSel).click();
+    assert.equal(a.editor.textContent, '', 'no document-wide fallback');
+    const nestedPanel = dom.makeEl('section', { attrs: { 'data-testid': 'context-usage-panel' } });
+    a.ring.appendChild(nestedPanel); // Guard even if the host nests a panel in its trigger.
+    refresh({});
+    assert.equal(nestedPanel.childNodes.length, 0);
+    nestedPanel.remove();
+
+    refresh({ compactEnhance: false });
+    assert.equal(panel.querySelector(btnSel), null);
+    assert.equal(a.ring.getAttribute(level), 'danger');
+    refresh({ compactEnhance: true, ringMode: 'context', nativeContextRing: 'hide' });
+    assert.equal(panel.querySelector(btnSel), null);
+    assert.equal(a.ring.getAttribute(pct), null);
+    assert.equal(a.ring.getAttribute(level), null);
+    assert.equal(subscriptions.has(watcher), false, 'unobserve inactive hosts');
+    refresh({ ringMode: 'off', nativeContextRing: 'hide' }); // Pairing switch is inactive in native-only mode.
+    assert.equal(a.ring.getAttribute(pct), '90%');
+    assert.ok(panel.querySelector(btnSel));
+    refresh({ usageStatsEnabled: false });
+    assert.equal(a.ring.getAttribute(pct), null);
+    assert.deepEqual(panel.children, [official]);
+    refresh({ usageStatsEnabled: true, nativeContextRing: 'auto' });
+    assert.ok(panel.querySelector(btnSel));
+    vm.runInContext(cdp.REMOVE_EXPRESSION, dom.sandbox);
+    assert.deepEqual(a.ring.childNodes, [a.graphic]);
+    assert.equal(a.ring.getAttribute(pct), null);
+    assert.equal(b.ring.getAttribute(level), null);
+    assert.deepEqual(panel.children, [official]);
+  } finally { dom.cleanup(); }
+});
+
+test('standalone DOM sweep removes native attributes and action without a surviving controller', () => {
+  const dom = createMiniDom();
+  try {
+    const ring = dom.makeEl('button', { attrs: {
+      'data-testid': 'context-usage-indicator', 'data-ag-cs-native-ctx-pct': '92%', 'data-ag-cs-native-ctx-level': 'danger',
+    } });
+    const button = dom.makeEl('button', { className: 'ag-cs-native-compact' });
+    dom.body.append(ring, button);
+    vm.runInNewContext(cdp.REMOVE_EXPRESSION, dom.sandbox);
+    assert.equal(ring.hasAttribute('data-ag-cs-native-ctx-pct'), false);
+    assert.equal(ring.hasAttribute('data-ag-cs-native-ctx-level'), false);
+    assert.deepEqual(dom.body.children, [ring]);
+  } finally { dom.cleanup(); }
 });
 
 test('v2.38.0 new UI strings and dynamic rules translate across all 4 locale packs', () => {

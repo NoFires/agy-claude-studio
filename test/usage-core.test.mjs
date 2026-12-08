@@ -1577,3 +1577,150 @@ test('normalizeQuotaData enforces fallback pool merging boundaries (reset tolera
   assert.deepEqual(missingModelId.groups[0].memberFamilies, ['Gemini 4 Neon', 'Gemini 4 Carbon']);
   assert.equal(usageCore.getActiveQuotaInfo(missingModelId, 'Gemini 4 Carbon (Low)')?.groupName, 'Gemini');
 });
+
+const windowStep = (kind, value = {}, usage) => ({
+  status: 3, step: { case: kind, value }, ...(usage ? { metadata: { modelUsage: usage } } : {}),
+});
+const windowGroups = (idx, tokens) => [{
+  type: 7, name: 'Chat', numTokens: tokens, children: [{ name: idx + ': GENERIC', numTokens: tokens }],
+}];
+const windowCall = (stepIndices, used, checkpointIndex, groups) => ({
+  stepIndices, metadata: { value: {
+    usage: { inputTokens: used - 10, outputTokens: 10 },
+    chatStartMetadata: { checkpointIndex, contextWindowMetadata: {
+      estimatedTokensUsed: used, maxContextTokens: 300000, ...(groups ? { tokenBreakdown: { groups } } : {}),
+    } },
+  } },
+});
+
+test('a trailing checkpoint replaces the previous GM window before any new call, including on a slice', () => {
+  const traj = {
+    stepOffset: 100,
+    steps: [windowStep('checkpoint'), windowStep('viewFile'), windowStep('plannerResponse')],
+    generatorMetadata: [windowCall([101, 102], 262000, 100, windowGroups(101, 262000))],
+  };
+  const opts = { knownLimits: { sysTokens: 600, toolsTokens: 400 } };
+  const analyze = () => usageCore.analyzeActiveConversation(traj, opts);
+  const before = analyze();
+  assert.equal(before.contextUsed, 262000);
+  assert.deepEqual(before.topSteps.map((s) => s.stepIdx), [101]);
+
+  traj.steps.push(windowStep('checkpoint'));
+  const reset = analyze();
+  assert.equal(reset.checkpointIdx, 103);
+  assert.equal(reset.contextUsed, 1000);
+  assert.equal(usageCore.analyzeActiveConversation(traj).contextUsed, 0);
+  assert.deepEqual([reset.calls, reset.totalTokens, reset.maxContextTokens], [1, 262000, 300000]);
+  assert.deepEqual([reset.msgChildren, reset.topSteps, reset.toolBreakdown], [[], [], []]);
+
+  // A second checkpoint displaces the first summary AND the tools between them.
+  traj.steps.push(windowStep('runCommand', { output: 'not in the new window' }));
+  traj.steps.push(windowStep('checkpoint', { summary: 'a'.repeat(100) }));
+  traj.steps.push(windowStep('userInput', { query: 'b'.repeat(100) }));
+  const pending = analyze();
+  assert.equal(pending.checkpointIdx, 105);
+  assert.deepEqual([pending.contextUsed, pending.ctxMarkerTokens, pending.userMsgTokens], [1054, 27, 27]);
+  assert.deepEqual([pending.calls, pending.toolIoTokens, pending.toolBreakdown.length], [1, 0, 0]);
+
+  // Mixed sources: a new step measurement is authoritative even before its GM arrives.
+  traj.steps.push(windowStep('viewFile'), windowStep('plannerResponse', {}, { inputTokens: 7000, outputTokens: 11 }));
+  const stepMeasured = analyze();
+  assert.deepEqual([stepMeasured.contextUsed, stepMeasured.calls], [7011, 1]);
+  assert.deepEqual(stepMeasured.topSteps.map((s) => s.stepIdx), [107]);
+  traj.generatorMetadata.push(windowCall([108], 7020, undefined, windowGroups(107, 6020)));
+  const measured = analyze();
+  assert.deepEqual([measured.contextUsed, measured.calls, measured.checkpointIdx], [7020, 2, 105]);
+  assert.deepEqual(measured.topSteps.map((s) => [s.stepIdx, s.tokens]), [[107, 6020]]);
+});
+
+test('cloud step usage and stale AgentState token groups observe the same checkpoint boundary', () => {
+  const steps = [windowStep('viewFile'), windowStep('plannerResponse', {}, { inputTokens: 9000 })];
+  const state = {
+    contextWindowUsage: { maxContextTokens: 300000, estimatedTokensUsed: 9000, tokenGroups: windowGroups(70, 9000) },
+    trajectorySlice: { stepsSlice: { startIndex: 70 }, stepsInSlice: steps, generatorMetadatasInSlice: [{ metadata: {} }] },
+  };
+  const analyze = () => usageCore.analyzeActiveConversation(state);
+  assert.deepEqual(analyze().topSteps.map((s) => s.stepIdx), [70]);
+  steps.push(windowStep('checkpoint', { summary: 'z'.repeat(100) }));
+  const reset = analyze();
+  assert.deepEqual([reset.contextUsed, reset.calls, reset.checkpointIdx, reset.maxContextTokens], [27, 1, 72, 300000]);
+  assert.deepEqual([reset.topSteps, reset.toolBreakdown], [[], []]);
+  steps.push(windowStep('userInput', { query: 'x'.repeat(100) }));
+  assert.equal(analyze().contextUsed, 54);
+  steps.push(windowStep('runCommand', { output: 'done' }), windowStep('plannerResponse', {}, { inputTokens: 700, outputTokens: 5 }));
+  const measured = analyze();
+  assert.deepEqual([measured.contextUsed, measured.calls], [705, 2]);
+  assert.deepEqual(measured.topSteps.map((s) => s.stepIdx), [74]);
+  state.contextWindowUsage.tokenGroups = windowGroups(74, 300);
+  assert.deepEqual(analyze().topSteps.map((s) => [s.stepIdx, s.tokens]), [[74, 300]]);
+});
+
+test('unindexed GM history cannot hide a newer unmeasured checkpoint or discard pending input', () => {
+  const traj = { steps: [windowStep('viewFile'), windowStep('checkpoint'), windowStep('userInput', { query: 'test' })],
+    generatorMetadata: [windowCall([], 48000, -1, windowGroups(0, 48000))] };
+  const pending = usageCore.analyzeActiveConversation(traj);
+  assert.deepEqual([pending.contextUsed, pending.checkpointIdx, pending.calls], [1, 1, 1]);
+  assert.deepEqual(pending.toolBreakdown, []);
+  traj.generatorMetadata.push(windowCall([], 2200, 1));
+  assert.equal(usageCore.analyzeActiveConversation(traj).contextUsed, 2200);
+});
+
+test('Tool Results filters chat and context markers before taking its ten largest children', () => {
+  const names = ['USER_INPUT', 'PLANNER_RESPONSE', 'CHECKPOINT', 'CONTEXT_SUMMARY', 'system_message'];
+  const children = [
+    ...names.map((name, i) => ({ name: i + ': ' + name, numTokens: 1000 })),
+    ...Array.from({ length: 12 }, (_, i) => ({ name: (5 + i) + ': VIEW_FILE', numTokens: i + 1 })),
+  ];
+  const gm = windowCall([16], 5078, undefined, [{ type: 7, name: 'Chat', numTokens: 5078, children }]);
+  const info = usageCore.analyzeActiveConversation({ generatorMetadata: [gm] });
+  assert.equal(info.msgChildren.length, 17, 'full chat breakdown is preserved');
+  assert.deepEqual(info.topSteps.map((s) => s.stepIdx), [16, 15, 14, 13, 12, 11, 10, 9, 8, 7]);
+  assert.deepEqual([info.toolIoTokens, info.toolResultsTokens, info.ctxMarkerTokens], [78, 78, 3000]);
+  assert.deepEqual(info.toolBreakdown, [{ name: 'VIEW_FILE', count: 12, tokens: 78 }]);
+
+  const inferred = usageCore.analyzeActiveConversation({ steps: [
+    windowStep('checkpoint'), windowStep('contextSummary', { content: 'some summary' }),
+    windowStep('plannerResponse', { toolCalls: [{ name: 'not_executed' }] }, { inputTokens: 50 }),
+  ] });
+  assert.deepEqual([inferred.toolIoTokens, inferred.topSteps, inferred.toolBreakdown], [0, [], []]);
+});
+
+test('a fresh cloud snapshot counts the checkpoint once, then adds only uncovered pending input', () => {
+  const steps = [windowStep('plannerResponse'), windowStep('checkpoint', { summary: 'do not add me twice' }),
+    windowStep('userInput', { query: 'x'.repeat(100) })];
+  const tokenGroups = [{ type: 7, name: 'Chat', numTokens: 500, children: [{ name: '1: CHECKPOINT', numTokens: 500 }] }];
+  for (const generatorMetadata of [[], [windowCall([0], 48000, -1)]]) {
+    for (const estimatedTokensUsed of [500, undefined]) {
+      const info = usageCore.analyzeActiveConversation({ steps, generatorMetadata,
+        contextWindowUsage: { estimatedTokensUsed, tokenGroups } });
+      assert.deepEqual([info.contextUsed, info.msgTokens, info.ctxMarkerTokens, info.userMsgTokens], [527, 527, 500, 27]);
+      assert.deepEqual(info.topSteps, []);
+    }
+  }
+});
+
+test('a measured post-checkpoint GM can repeat the pre-checkpoint header without reviving it', () => {
+  const before = windowCall([0], 88000, -1, windowGroups(0, 88000));
+  const after = { stepIndices: [3], metadata: { value: { usage: { inputTokens: 900, outputTokens: 10 },
+    chatStartMetadata: before.metadata.value.chatStartMetadata } } };
+  const info = usageCore.analyzeActiveConversation({ generatorMetadata: [before, after], steps: [
+    windowStep('runCommand'), windowStep('checkpoint'), windowStep('viewFile'), windowStep('plannerResponse'),
+  ] });
+  assert.deepEqual([info.contextUsed, info.lastCall.contextUsed, info.checkpointIdx, info.calls], [910, 910, 1, 2]);
+  assert.deepEqual(info.topSteps.map((s) => s.stepIdx), [2]);
+});
+
+
+test('checkpoint before the slice invalidates earlier GM totals and cloud groups but preserves new input and calls', () => {
+  const traj = { stepOffset: 25, steps: [windowStep('userInput', { query: 'test' })],
+    generatorMetadata: [windowCall([10], 8900, -1, windowGroups(10, 8900)),
+      { metadata: { value: { chatStartMetadata: { checkpointIndex: 20, contextWindowMetadata: { maxContextTokens: 300000 } } } } }],
+    contextWindowUsage: { estimatedTokensUsed: 8900, tokenGroups: windowGroups(10, 8900) } };
+  const pending = usageCore.analyzeActiveConversation(traj);
+  assert.deepEqual([pending.contextUsed, pending.checkpointIdx, pending.calls], [1, 20, 1]);
+  assert.deepEqual(pending.topSteps, []);
+  traj.generatorMetadata.push(windowCall([25], 500, 20));
+  const fresh = usageCore.analyzeActiveConversation(traj);
+  assert.deepEqual([fresh.contextUsed, fresh.checkpointIdx, fresh.calls], [500, 20, 2]);
+  assert.deepEqual(fresh.topSteps, []);
+});

@@ -138,16 +138,14 @@ test('README.md and README.zh-CN.md do not reference retired flat-root commands 
   }
 });
 
-test('release.yml enforces strict version parity across tag, package/plugin manifests, cdp, and installers', () => {
+test('release.yml enforces strict version parity across tag, package/plugin manifests and cdp', () => {
   const workflow = fs.readFileSync(path.join(ROOT_DIR, '.github', 'workflows', 'release.yml'), 'utf8');
   assert.doesNotMatch(workflow, /::warning::Release version/);
   assert.match(workflow, /::error::Release version/);
   assert.match(workflow, /process\.exit\(1\)/);
   assert.match(workflow, /plugin\.json/);
   assert.match(workflow, /src\/cdp\.js/);
-  assert.match(workflow, /installer\/common\/CdpClient\.cs/);
-  assert.match(workflow, /installer\/setup\/Program\.cs/);
-  assert.match(workflow, /FallbackVersion/);
+  assert.doesNotMatch(workflow, /installer\/(?:setup|common)\//);
   assert.doesNotMatch(workflow, /installer\/macos\/Common\/CdpClient\.swift/);
   const buildWorkflow = fs.readFileSync(path.join(ROOT_DIR, '.github', 'workflows', '_build-and-test.yml'), 'utf8');
   assert.doesNotMatch(buildWorkflow, /build-macos|macos-latest|build-macos\.mjs/);
@@ -452,4 +450,124 @@ test('translateLinesBatched batches multiple bullets into 1 Google POST request,
   assert.equal(providerState.googleTripped, true);
   assert.equal(providerState.myMemoryTripped, true);
   assert.equal(failed.every((r) => r.failed), true);
+});
+
+test('overview titles share the detail POST and keep their position, glossary and Markdown formatting', async () => {
+  const releases = [
+    { version: 'v3', date: 'October 3, 2026', headline: 'Current release', bullets: ['【改进 (1)】Added a shortcut.'] },
+    { version: 'v2', date: 'October 2, 2026', headline: 'Floating composer pill', bullets: ['【修复 (1)】Older fix.'] },
+    { version: 'v1', date: 'October 1, 2026', headline: 'Floating composer pill', bullets: ['Oldest fix.'] },
+  ];
+  const requests = [];
+  const fetchFn = async (url, opts) => {
+    requests.push({ host: new URL(url).hostname, method: opts?.method, q: new URLSearchParams(opts?.body).get('q') });
+    const block = '最新版本\n新增捷径。\n浮动作曲家药丸 | 第二版\n浮动作曲家药丸 | 第一版';
+    return { ok: true, json: async () => [[[block]]] };
+  };
+  const translated = await translateReleasesWithCache(releases, 'zh-CN', {}, { detailCount: 1, fetchFn });
+  assert.deepEqual(requests, [{
+    host: 'translate.googleapis.com', method: 'POST',
+    q: 'Current release\nAdded a keyboard shortcut.\nfloating input pill\nfloating input pill',
+  }]);
+  assert.deepEqual(translated.map((r) => r.headlineZh), ['最新版本', '浮动输入胶囊 | 第二版', '浮动输入胶囊 | 第一版']);
+  assert.deepEqual(translated.map((r) => r.bulletsZh), [['【改进 (1)】新增快捷键。'], releases[1].bullets, releases[2].bullets]);
+  const report = formatChangelogReport({ releases: translated });
+  assert.ok(report.includes('| `v2` | 2026-10-02 | 1 修复 | 浮动输入胶囊 \\| 第二版 |'));
+  assert.match(report, /#### 改进（1 项）\n- 新增快捷键。/);
+  assert.doesNotMatch(report, /### v[12] 更新详情|Older fix\.|Oldest fix\./);
+});
+
+test('a failed overview title retries alone without discarding successful full or headline cache entries', async () => {
+  const releases = [
+    { version: 'v3', headline: 'Latest', bullets: ['Detail.'] },
+    { version: 'v2', headline: 'Earlier', bullets: ['Unused.'] },
+    { version: 'v1', headline: 'Oldest', bullets: [] },
+  ];
+  const state = {};
+  const requests = [];
+  const failLast = async (url, opts) => {
+    const u = new URL(url);
+    const q = new URLSearchParams(opts?.body || u.search).get('q');
+    requests.push(q);
+    if (opts?.method === 'POST' || q === 'Oldest') return { ok: false, status: 429 };
+    return { ok: true, json: async () => ({ responseStatus: 200, responseData: { translatedText: '译:' + q } }) };
+  };
+  const first = await translateReleasesWithCache(releases, 'zh-CN', state, { detailCount: 1, fetchFn: failLast });
+  assert.deepEqual(requests, ['Latest\nDetail.\nEarlier\nOldest', 'Latest', 'Detail.', 'Earlier', 'Oldest']);
+  assert.deepEqual(first.map((r) => r.translationFailed), [false, false, true]);
+  assert.equal(first[2].headlineZh, 'Oldest');
+  assert.deepEqual(Object.keys(state.translatedCache), [buildTranslationCacheKey(releases[0], 'zh-CN')]);
+  assert.deepEqual(Object.values(state.translatedHeadlineCache).map((e) => e.headlineSrc), ['Earlier']);
+
+  const retried = [];
+  const recover = async (url, opts) => {
+    const q = new URLSearchParams(opts.body).get('q');
+    retried.push(q);
+    return { ok: true, json: async () => [[['译:' + q]]] };
+  };
+  // An overview-only bullet edit must not invalidate the separate headline cache.
+  releases[1].bullets = ['Edited but not translated.'];
+  const recovered = await translateReleasesWithCache(releases, 'zh-CN', state, { detailCount: 1, fetchFn: recover });
+  assert.deepEqual(retried, ['Oldest']);
+  assert.deepEqual(recovered.map((r) => r.headlineZh), ['译:Latest', '译:Earlier', '译:Oldest']);
+  assert.deepEqual(recovered.map((r) => r.translationFailed), [false, false, false]);
+  assert.deepEqual(recovered[1].bulletsZh, releases[1].bullets);
+  await translateReleasesWithCache(releases, 'zh-CN', state, { detailCount: 1, fetchFn: recover });
+  assert.deepEqual(retried, ['Oldest']);
+});
+
+test('identical release keys share batched results across the overview boundary', async () => {
+  const recent = { version: 'v3', headline: 'Latest release', bullets: ['A recent detail.'] };
+  const older = { version: 'v2', headline: 'Earlier release', bullets: ['Unused old detail.'] };
+  const requests = [];
+  const fetchFn = async (_url, opts) => {
+    requests.push(new URLSearchParams(opts?.body).get('q'));
+    return { ok: true, json: async () => [[['最新版本\n近期详情。\n以前的版本']]] };
+  };
+  const state = {};
+  const input = [recent, { ...recent }, older, { ...older }];
+  const result = await translateReleasesWithCache(input, 'zh-CN', state, { detailCount: 1, fetchFn });
+  assert.deepEqual(requests, ['Latest release\nA recent detail.\nEarlier release']);
+  assert.deepEqual(result[1], result[0], 'older occurrence reuses the full cached translation');
+  assert.deepEqual(result[3], result[2]);
+  assert.equal(Object.keys(state.translatedHeadlineCache).length, 1);
+  requests.length = 0;
+  assert.deepEqual(await translateReleasesWithCache(input, 'zh-CN', state, { detailCount: 1, fetchFn }), result);
+  assert.deepEqual(requests, []);
+});
+
+test('changelog migration on provider failure reuses only the same release, language and full source digest', async () => {
+  const current = { version: 'v2.0.0', headline: 'Bug fixes', bullets: ['Current fix.'] };
+  const prior = { ...current, version: 'v1.0.0', bullets: ['Earlier fix.'] };
+  const edited = { ...current, bullets: ['Different fix.'] };
+  const stateWith = (rel) => ({ translatedCacheVersion: 2, translatedCache: {
+    [buildTranslationCacheKey(rel, 'ja')]: {
+      contentHash: buildReleaseContentHash(rel), targetLang: 'ja', headlineSrc: rel.headline,
+      headlineZh: '不具合修正', bullets: ['キャッシュ済み'],
+    },
+  } });
+  const unavailable = { translateLineFn: async (text) => ({ text, failed: true }) };
+  for (const other of [prior, edited, { ...current, version: 'v1.0.0' }]) {
+    const [result] = await translateReleasesWithCache([current], 'ja', stateWith(other), unavailable);
+    assert.equal(result.translationFailed, true);
+    assert.deepEqual(result.bulletsZh, current.bullets);
+  }
+  const [match] = await translateReleasesWithCache([current], 'ja', stateWith(current), unavailable);
+  assert.equal(match.translationFailed, false);
+  assert.deepEqual(match.bulletsZh, ['キャッシュ済み']);
+});
+
+test('an oversized overview headline survives provider fallback intact and remains retryable', async () => {
+  const headline = 'Long release headline '.repeat(24) + 'important ending.';
+  const release = { version: 'v1.0.0', headline, bullets: [] };
+  const state = {};
+  const failGoogle = async (url) => {
+    if (new URL(url).hostname === 'translate.googleapis.com') return { ok: false, status: 429 };
+    const sent = new URL(url).searchParams.get('q');
+    return { ok: true, json: async () => ({ responseStatus: 200, responseData: { translatedText: sent } }) };
+  };
+  const [failed] = await translateReleasesWithCache([release], 'ja', state, { detailCount: 0, fetchFn: failGoogle });
+  assert.equal(failed.headlineZh, headline);
+  assert.equal(failed.translationFailed, true);
+  assert.deepEqual(state.translatedHeadlineCache, {});
 });

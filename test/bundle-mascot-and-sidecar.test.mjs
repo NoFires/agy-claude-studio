@@ -808,3 +808,266 @@ test('inject expression enters sidecar-lite mode on plugin://swarm-- iframe with
   assert.equal(sandbox.window.__agClaudeStudio, undefined);
   assert.equal(sandbox.globalThis.__agCsSidecarCore, undefined);
 });
+
+test('syncCrab falls back to scoped DOM running signal when trajectory cache lags and ignores other panes', async () => {
+  const timers = new Set();
+  const makeEl = (tag, opts = {}) => {
+    const attrs = new Map(Object.entries(opts.attrs || {}));
+    const classes = new Set((opts.className || '').split(/\s+/).filter(Boolean));
+    const children = [];
+    const matchesSimple = (node, simple) => {
+      let rest = simple.trim();
+      if (!rest) return false;
+      const tagMatch = /^[a-zA-Z0-9_-]+/.exec(rest);
+      if (tagMatch) {
+        if (node.tagName !== tagMatch[0].toUpperCase()) return false;
+        rest = rest.slice(tagMatch[0].length);
+      }
+      while (rest.length > 0) {
+        if (rest[0] === '#') {
+          const m = /^#((?:\\.|[a-zA-Z0-9_-])+)/.exec(rest);
+          if (!m || node.id !== m[1].replace(/\\/g, '')) return false;
+          rest = rest.slice(m[0].length);
+        } else if (rest[0] === '.') {
+          const m = /^\.([a-zA-Z0-9_-]+)/.exec(rest);
+          if (!m || !node.classList.contains(m[1])) return false;
+          rest = rest.slice(m[0].length);
+        } else if (rest[0] === '[') {
+          const m = /^\[([^\]=]+)(?:="([^"]*)")?\]/.exec(rest);
+          if (!m) return false;
+          const ok = m[2] === undefined ? node.hasAttribute(m[1]) : node.getAttribute(m[1]) === m[2];
+          if (!ok) return false;
+          rest = rest.slice(m[0].length);
+        } else {
+          return false;
+        }
+      }
+      return true;
+    };
+    const matchesChain = (node, selector) =>
+      selector.split(',').some((part) => {
+        const tokens = part.trim().split(/\s+/).filter(Boolean);
+        if (tokens.length === 0 || !matchesSimple(node, tokens[tokens.length - 1])) return false;
+        let cur = node.parentElement;
+        let idx = tokens.length - 2;
+        while (cur && idx >= 0) {
+          if (matchesSimple(cur, tokens[idx])) idx -= 1;
+          cur = cur.parentElement;
+        }
+        return idx < 0;
+      });
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: attrs.get('id') || opts.id || '',
+      children,
+      parentElement: null,
+      parentNode: null,
+      isConnected: true,
+      _text: opts.text || '',
+      clientWidth: 640,
+      offsetWidth: 640,
+      clientHeight: 40,
+      offsetHeight: 40,
+      style: {
+        _props: {},
+        setProperty(k, v) { this._props[k] = String(v); },
+        getPropertyValue(k) { return this._props[k] || ''; },
+        removeProperty(k) { delete this._props[k]; },
+      },
+      classList: {
+        contains: (c) => classes.has(c),
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+      },
+      get className() { return Array.from(classes).join(' '); },
+      set className(v) { classes.clear(); String(v).split(/\s+/).filter(Boolean).forEach((c) => classes.add(c)); },
+      get textContent() { return children.length ? children.map((c) => c.textContent).join('') : this._text; },
+      set textContent(v) { children.length = 0; this._text = String(v); },
+      get childElementCount() { return children.length; },
+      get firstChild() { return children[0] || null; },
+      get lastElementChild() { return children[children.length - 1] || null; },
+      appendChild(c) { c.parentElement = this; c.parentNode = this; children.push(c); return c; },
+      removeChild(c) { const i = children.indexOf(c); if (i >= 0) children.splice(i, 1); c.parentElement = null; c.parentNode = null; return c; },
+      remove() { if (this.parentElement) this.parentElement.removeChild(this); },
+      setAttribute(k, v) { attrs.set(k, String(v)); if (k === 'id') node.id = String(v); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      addEventListener() {},
+      removeEventListener() {},
+      getContext() { return null; },
+      getBoundingClientRect() { return { left: 0, top: 0, right: 640, bottom: 40, width: 640, height: 40 }; },
+      animate() { return { cancel() {}, finished: Promise.resolve() }; },
+      closest(sel) { let cur = this; while (cur) { if (matchesChain(cur, sel)) return cur; cur = cur.parentElement; } return null; },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children) {
+            if (matchesChain(c, sel)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+    };
+    return node;
+  };
+
+  const html = makeEl('html');
+  const head = makeEl('head');
+  const body = makeEl('body', { className: 'theme-dark' });
+  html.appendChild(head);
+  html.appendChild(body);
+
+  // Primary conversation pane (idle initially, no cached trajectory)
+  const convView = makeEl('div', { attrs: { 'data-testid': 'conversation-view', 'data-cascade-id': 'conv-main' } });
+  const inputBox = makeEl('div', { attrs: { 'data-testid': 'agent-input-box' } });
+  const composerShell = makeEl('div', { id: 'antigravity.agentSidePanelInputBox', className: 'surface-composer' });
+  const card = makeEl('div', { className: 'surface-composer-card' });
+  const footer = makeEl('div', { className: 'agy-composer-footer' });
+  card.appendChild(footer);
+  composerShell.appendChild(card);
+  inputBox.appendChild(composerShell);
+  convView.appendChild(inputBox);
+  body.appendChild(convView);
+
+  // Unrelated sibling conversation pane that IS running
+  const otherView = makeEl('div', { attrs: { 'data-testid': 'conversation-view', 'data-cascade-id': 'conv-other' } });
+  const otherRunningPanel = makeEl('div', { className: 'grid grid-rows-[1fr]', attrs: { 'data-testid': 'running-items-panel' } });
+  const otherInput = makeEl('div', { attrs: { 'data-testid': 'agent-input-box' } });
+  const otherStop = makeEl('button', { attrs: { 'data-testid': 'stop-button', 'aria-label': 'Stop' } });
+  otherInput.appendChild(otherStop);
+  otherView.appendChild(otherRunningPanel);
+  otherView.appendChild(otherInput);
+  body.appendChild(otherView);
+
+  const doc = {
+    documentElement: html,
+    head,
+    body,
+    hidden: false,
+    readyState: 'complete',
+    createElement: (t) => makeEl(t),
+    getElementById: (id) => {
+      const find = (n) => (n.id === id ? n : n.children.map(find).find(Boolean) || null);
+      return find(html);
+    },
+    querySelector: (s) => html.querySelector(s),
+    querySelectorAll: (s) => html.querySelectorAll(s),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  let fakeNow = 1_700_000_000_000;
+  const FakeDate = class extends Date {
+    constructor(...args) {
+      super(...(args.length ? args : [fakeNow]));
+    }
+    static now() { return fakeNow; }
+  };
+
+  const sandbox = {
+    window: null,
+    globalThis: null,
+    document: doc,
+    navigator: { language: 'en-US' },
+    location: { pathname: '/' },
+    localStorage: { _m: {}, getItem(k) { return this._m[k] || null; }, setItem(k, v) { this._m[k] = String(v); } },
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    matchMedia: () => ({ matches: false }),
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: (fn) => setTimeout(() => fn(fakeNow), 5),
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    setTimeout: (fn, ms) => { const id = setTimeout(fn, ms); timers.add(id); return id; },
+    clearTimeout: (id) => { timers.delete(id); clearTimeout(id); },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    performance: { now: () => fakeNow },
+    Math, Date: FakeDate, JSON, Map, Set, Array, Object, String, Number, Boolean, Promise, Uint8Array, Float32Array, Intl,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  try {
+    const res = vm.runInNewContext(cdp.buildInjectExpression(cdp.DEFAULT_CONFIG), sandbox);
+    assert.equal(res.status, 'ok');
+
+    const crab = card.querySelector('.ag-cs-crab');
+    assert.ok(crab, 'crab should mount on primary conversation card');
+    // 1. Sibling pane running must NOT trigger thinking on the idle primary conversation
+    assert.equal(crab.getAttribute('data-animation'), 'idle');
+
+    // A non-generation Cancel inside the same composer is not evidence.
+    const cancelDraft = makeEl('button', { attrs: { 'data-testid': 'cancel-draft-edit', 'aria-label': 'Cancel editing' } });
+    footer.appendChild(cancelDraft);
+    sandbox.window.__agClaudeStudio.refreshConfig(cdp.DEFAULT_CONFIG);
+    assert.equal(crab.getAttribute('data-animation'), 'idle', 'unrelated composer Cancel');
+    cancelDraft.remove();
+
+    // Even exact stop controls will not count under another composer or a plugin.
+    const nestedInput = makeEl('div', { attrs: { 'data-testid': 'agent-input-box' } });
+    nestedInput.appendChild(makeEl('button', { attrs: { 'data-testid': 'input-cancel-button' } }));
+    convView.appendChild(nestedInput);
+    const plugin = makeEl('div', { className: 'ag-cs-pinned-dock' });
+    plugin.appendChild(makeEl('button', { attrs: { 'data-testid': 'stop-button' } }));
+    footer.appendChild(plugin);
+    const nestedPanel = makeEl('div', { className: 'grid grid-rows-[1fr]', attrs: { 'data-testid': 'running-items-panel' } });
+    convView.appendChild(nestedPanel);
+    sandbox.window.__agClaudeStudio.refreshConfig(cdp.DEFAULT_CONFIG);
+    assert.equal(crab.getAttribute('data-animation'), 'idle', 'nested composer, child panel and plugin do not own this run');
+    plugin.remove();
+    nestedInput.remove();
+    nestedPanel.remove();
+
+    const hiddenStop = makeEl('button', { attrs: { 'data-testid': 'input-cancel-button', 'aria-hidden': 'true' } });
+    footer.appendChild(hiddenStop);
+    sandbox.window.__agClaudeStudio.refreshConfig(cdp.DEFAULT_CONFIG);
+    assert.equal(crab.getAttribute('data-animation'), 'idle', 'hidden native cancel');
+    hiddenStop.remove();
+    const disabledStop = makeEl('button', { attrs: { 'data-testid': 'stop-button', 'aria-disabled': 'true' } });
+    footer.appendChild(disabledStop);
+    sandbox.window.__agClaudeStudio.refreshConfig(cdp.DEFAULT_CONFIG);
+    assert.equal(crab.getAttribute('data-animation'), 'idle', 'disabled native stop');
+    disabledStop.remove();
+
+    // A locale-independent native control remains sufficient when the cache lags.
+    const stopBtn = makeEl('button', { attrs: { 'data-testid': 'input-cancel-button', 'aria-label': '生成を停止' } });
+    footer.appendChild(stopBtn);
+    sandbox.window.__agClaudeStudio.refreshConfig(cdp.DEFAULT_CONFIG);
+    assert.equal(crab.getAttribute('data-animation'), 'thinking');
+
+    // A DOM-only falling edge could be cancellation; don't claim a completion.
+    fakeNow += 1200;
+    stopBtn.remove();
+    sandbox.window.__agClaudeStudio.refreshConfig(cdp.DEFAULT_CONFIG);
+    assert.equal(crab.getAttribute('data-animation'), 'idle');
+
+    // React may reuse the very same card for another conversation. Reset its
+    // stage even within the minimum hold time for the old thinking animation.
+    footer.appendChild(stopBtn);
+    fakeNow += 1200;
+    sandbox.window.__agClaudeStudio.refreshConfig(cdp.DEFAULT_CONFIG);
+    assert.equal(crab.getAttribute('data-animation'), 'thinking');
+    convView.setAttribute('data-cascade-id', 'conv-replacement');
+    stopBtn.remove();
+    sandbox.window.__agClaudeStudio.refreshConfig(cdp.DEFAULT_CONFIG);
+    const replacement = card.querySelector('.ag-cs-crab');
+    assert.equal(replacement, crab, 'the owned node is reused, but animation state is not');
+    assert.equal(replacement.getAttribute('data-animation'), 'idle');
+
+    // Disable/re-enable, then destroy: no old animation state survives.
+    sandbox.window.__agClaudeStudio.refreshConfig({ ...cdp.DEFAULT_CONFIG, mascot: 'off' });
+    assert.equal(card.querySelector('.ag-cs-crab'), null);
+    sandbox.window.__agClaudeStudio.refreshConfig(cdp.DEFAULT_CONFIG);
+    assert.equal(card.querySelector('.ag-cs-crab').getAttribute('data-animation'), 'idle');
+
+    // Clean teardown
+    vm.runInNewContext(cdp.REMOVE_EXPRESSION, sandbox);
+    assert.equal(card.querySelector('.ag-cs-crab'), null);
+  } finally {
+    for (const id of timers) clearTimeout(id);
+  }
+});

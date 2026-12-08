@@ -213,6 +213,7 @@ function buildInstaller({ outputPath, version = cdp.PLUGIN_VERSION } = {}) {
       '/nologo',
       '/utf8output',
       '/codepage:65001',
+      '/langversion:5',
       '/target:winexe',
       '/optimize+',
       `/win32icon:${icoPath}`,

@@ -77,7 +77,7 @@ For any change touching runtime JS, CSS, CDP, or Sidecar behavior, unit tests wi
 - **Never** break the file-menu / `isOwnPluginNode` boundary checked by `test/file-link-action.test.mjs` in `src/runtime/chat-actions.js` and `src/ui-runtime.js`.
 - **Never** use `window.electronNative.revealInFilePicker` (it silently no-ops).
 - **Never** forget `fs.realpathSync.native(...)` when comparing temp directory paths in Windows tests (avoids `RUNNER~1` 8.3 short-path mismatches on CI).
-- **Never** let `buildConfigScriptExpression` / refresh expressions in `src/cdp.js` exceed the 2048-character budget checked by `test/cdp-watcher.test.mjs` (keep host-only config keys out of renderer refresh payloads).
+- **Never** let `buildConfigScriptExpression` / refresh expressions in `src/cdp.js` exceed the 3072-character budget checked by `test/cdp-watcher.test.mjs` and `test/dual-ring-quota-hud.test.mjs` (keep host-only config keys out of renderer refresh payloads).
 
 ### C# Installer & Compatibility
 - **Never** use C# 6+ syntax in `installer/**/*.cs` or `scripts/WindowsFileAction.cs` (no `$""` string interpolation, `?.`, `??=`, expression-bodied `=>` members, target-typed `new()`, or pattern matching)—it breaks compilation under Windows `.NET Framework 4.x csc.exe`.
