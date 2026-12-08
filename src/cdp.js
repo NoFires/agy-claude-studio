@@ -1170,6 +1170,10 @@ function isIncomingUsageFresh(existing, incoming) {
   return inCalls >= exCalls;
 }
 
+function isCloudUsageRecord(rec) {
+  return Boolean(rec && (rec.cloud === true || (typeof rec.homeVersion === 'string' && rec.homeVersion.endsWith('|true'))));
+}
+
 function mergeAndSaveUsageCacheSync(patch, filePath = USAGE_CACHE_FILE) {
   const { conversations: merged, tombstones } = readUsageCacheEnvelopeStrict(filePath);
   const removedSet = new Set();
@@ -1186,6 +1190,7 @@ function mergeAndSaveUsageCacheSync(patch, filePath = USAGE_CACHE_FILE) {
         continue;
       }
       const existing = merged[id];
+      if (isCloudUsageRecord(existing)) continue;
       if (existing.deleted !== true && Number(existing.calls || 0) > 0) continue;
       const exMod = Number(existing.lastModifiedSec || 0);
       const exCalls = Number(existing.calls || 0);
@@ -1208,7 +1213,7 @@ function mergeAndSaveUsageCacheSync(patch, filePath = USAGE_CACHE_FILE) {
       }
       const existing = Object.hasOwn(merged, id) ? merged[id] : null;
       if (existing && !isIncomingUsageFresh(existing, clean)) continue;
-      if (existing && (existing.cloud === true || (typeof existing.homeVersion === 'string' && existing.homeVersion.endsWith('|true')))) {
+      if (isCloudUsageRecord(existing)) {
         clean.cloud = true;
       }
       delete tombstones[id];
@@ -1224,6 +1229,7 @@ function mergeAndSaveUsageCacheSync(patch, filePath = USAGE_CACHE_FILE) {
       const flag = isObj ? rawFlag.deleted : rawFlag;
       if (typeof flag !== 'boolean') continue;
       if (flag === true) {
+        if (isCloudUsageRecord(merged[id])) continue;
         // Require observed revision so a stale or unversioned window cannot mark an active record deleted and trigger tombstone pruning.
         const obsMod = isObj && Number.isFinite(Number(rawFlag.lastModifiedSec)) ? Number(rawFlag.lastModifiedSec) : NaN;
         const obsCalls = isObj && Number.isFinite(Number(rawFlag.calls)) ? Number(rawFlag.calls) : NaN;

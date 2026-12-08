@@ -2424,6 +2424,63 @@ test('nonempty partial Home summary preserves active local (incomplete scan) and
     d.deletedFlags && (Object.hasOwn(d.deletedFlags, activeLocalId) || Object.hasOwn(d.deletedFlags, activeCloudId))
   );
   assert.equal(emittedDelete, false, 'partial summary must never emit deletedFlags for active local or cloud records');
+
+  // 4. Refresh BEFORE hydration (same revision without cloud metadata) -> hydrate -> complete local scan + partial summary
+  const tmpPreDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cs-pre-hydrate-'));
+  try {
+    const preFile = path.join(tmpPreDir, 'usage-cache.json');
+    await cdp.mergeAndSaveUsageCache({ upsert: disk }, preFile);
+    let rt2 = null;
+    const h2 = rendererHarness({
+      svc: { async getCascadeTrajectory() { return null; } },
+      summaries: { [unrelatedId]: { stepCount: 1, lastModifiedTime: { seconds: 1796600500 } } },
+      usage: usageCore,
+      cfg: { homeLayout: 'studio', binding: '__agCsPreHydrate' },
+      win: {
+        __agCsPreHydrate: (raw) => {
+          const msg = JSON.parse(raw);
+          queueMicrotask(async () => {
+            if (msg.action === 'usageCacheLoad') {
+              rt2?.onUsageCacheResult({ requestId: msg.requestId, action: 'load', ok: true, records: cdp.readUsageCache(preFile) });
+            } else if (msg.action === 'listLocalConversations') {
+              rt2?.onUsageCacheResult({
+                requestId: msg.requestId, action: 'listLocal', ok: true, complete: true,
+                files: [{ id: activeLocalId, mtimeSec: 1796600000, size: 1024 }],
+              });
+            } else if (msg.action === 'usageCacheSave') {
+              const r = await cdp.mergeAndSaveUsageCache(msg, preFile);
+              rt2?.onUsageCacheResult({ requestId: msg.requestId, action: 'save', ok: r.ok, count: r.count });
+            }
+          });
+        },
+      },
+    });
+    rt2 = h2.runtime;
+    // Unhydrated window refreshes activeCloudId WITHOUT cloud metadata
+    h2.runtime.recordActiveUsage(
+      activeCloudId,
+      { ...baseRec, cascadeId: activeCloudId, lastModifiedSec: 1796600080, calls: 18 },
+      { stepCount: 25, lastModifiedTime: { seconds: 1796600080 } }
+    );
+    await new Promise((r) => setTimeout(r, 25));
+    // Now hydrate the same revision from disk (which preserved cloud=true), scan local files, and run partial summary
+    await h2.runtime.ensurePersistentUsageCacheLoaded();
+    assert.equal(h2.runtime.usageRecords.get(activeCloudId)?.cloud, true, 'hydration must merge cloud=true even when timestamp/calls match');
+    await h2.runtime.refreshLocalConversationFiles(true);
+    await h2.runtime.refreshUsageRollup(true);
+    await new Promise((r) => setTimeout(r, 25));
+    const finalDisk = cdp.readUsageCache(preFile);
+    assert.equal(finalDisk[activeCloudId]?.cloud, true, 'cloud record survives on disk after pre-hydration refresh + partial summary');
+    assert.equal(finalDisk[activeCloudId]?.deleted, undefined);
+    // Direct disk merge must also reject inferred deletion/removal of known cloud records
+    await cdp.mergeAndSaveUsageCache({
+      deletedFlags: { [activeCloudId]: { deleted: true, lastModifiedSec: 1796600080, calls: 18 } },
+      removed: [{ id: activeCloudId, lastModifiedSec: 1796600080, calls: 18 }],
+    }, preFile);
+    assert.equal(cdp.readUsageCache(preFile)[activeCloudId]?.deleted, undefined, 'disk merge rejects inferred cloud deletion/removal');
+  } finally {
+    fs.rmSync(tmpPreDir, { recursive: true, force: true });
+  }
 });
 
 test('renderer hydrates from persistent usage-cache.json across port changes and syncs orphan/large db via light metadata RPC', async () => {

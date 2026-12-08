@@ -1080,18 +1080,28 @@
       let imported = false;
       for (const [id, rec] of Object.entries(res.records)) {
         if (!rec || !rec.days || removedUsageIds.has(id) || persistRemoved.has(id)) continue;
+        const diskIsCloud = isCloudUsage(id, rec);
+        if (diskIsCloud) cloudOnlyCascadeIds.add(id);
         const existing = usageRecords.get(id);
         if (!existing) {
-          usageRecords.set(id, rec);
+          usageRecords.set(id, diskIsCloud && rec.cloud !== true ? { ...rec, cloud: true } : rec);
           imported = true;
-        } else if (!dirtyUsageIds.has(id) && !persistUpsert.has(id)) {
-          const diskBetter =
-            (hasHistoricalUsage(rec) && !hasHistoricalUsage(existing)) ||
-            Number(rec.lastModifiedSec || 0) > Number(existing.lastModifiedSec || 0) ||
-            Number(rec.calls || 0) > Number(existing.calls || 0);
-          if (diskBetter) {
-            usageRecords.set(id, rec);
-            imported = true;
+        } else {
+          if (diskIsCloud && existing.cloud !== true) {
+            existing.cloud = true;
+            if (typeof existing.homeVersion === 'string' && existing.homeVersion.endsWith('|false')) {
+              existing.homeVersion = existing.homeVersion.slice(0, -6) + '|true';
+            }
+          }
+          if (!dirtyUsageIds.has(id) && !persistUpsert.has(id)) {
+            const diskBetter =
+              (hasHistoricalUsage(rec) && !hasHistoricalUsage(existing)) ||
+              Number(rec.lastModifiedSec || 0) > Number(existing.lastModifiedSec || 0) ||
+              Number(rec.calls || 0) > Number(existing.calls || 0);
+            if (diskBetter) {
+              usageRecords.set(id, diskIsCloud && rec.cloud !== true ? { ...rec, cloud: true } : rec);
+              imported = true;
+            }
           }
         }
       }
