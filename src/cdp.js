@@ -1092,6 +1092,7 @@ function sanitizeUsageCacheRecord(raw, fallbackId = '') {
   if (typeof raw.homeVersion === 'string' && raw.homeVersion.length <= 200) out.homeVersion = raw.homeVersion;
   if (raw.deleted === true) out.deleted = true;
   if (raw.orphanLocal === true) out.orphanLocal = true;
+  if (raw.cloud === true) out.cloud = true;
   return out;
 }
 

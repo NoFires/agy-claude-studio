@@ -2332,11 +2332,11 @@ test('disabling homeLayout stops renderer usage-cache loads, inspector writes, a
   assert.equal(storage.size, 0, 'homeLayout=off must not write localStorage usage rollup');
 });
 
-test('nonempty partial Home summary without complete local inventory cannot mark active record deleted or prune it at 2000-deleted cap', async () => {
-  const activeId = '11111111-1111-4111-8111-111111111111';
+test('nonempty partial Home summary preserves active local (incomplete scan) and cloud (even after complete local scan) records at 2000-deleted cap', async () => {
+  const activeLocalId = '11111111-1111-4111-8111-111111111111';
+  const activeCloudId = '33333333-3333-4333-8333-333333333333';
   const unrelatedId = '22222222-2222-4222-8222-222222222222';
-  const activeRec = {
-    cascadeId: activeId,
+  const baseRec = {
     stepCount: 20,
     summaryStepCount: 20,
     lastModifiedSec: 1796600000,
@@ -2344,15 +2344,19 @@ test('nonempty partial Home summary without complete local inventory cannot mark
     calls: 12,
     days: { '2026-12-07': { calls: 12, input: 100, output: 50, cacheRead: 0, cacheWrite: 0, total: 150, hours: Array(24).fill(0), models: {} } },
   };
-  const disk = { [activeId]: activeRec };
+  const disk = {
+    [activeLocalId]: { ...baseRec, cascadeId: activeLocalId },
+    [activeCloudId]: { ...baseRec, cascadeId: activeCloudId, cloud: true },
+  };
   for (let i = 0; i < 2000; i += 1) {
     const cid = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
-    disk[cid] = { ...activeRec, cascadeId: cid, lastModifiedSec: 1796600100 + i, deleted: true };
+    disk[cid] = { ...baseRec, cascadeId: cid, lastModifiedSec: 1796600100 + i, deleted: true };
   }
   const savedDeltas = [];
+  let loadedCount = 0;
   let rt = null;
   const h = rendererHarness({
-    svc: {},
+    svc: { async getCascadeTrajectory() { return null; } },
     summaries: { [unrelatedId]: { stepCount: 1, lastModifiedTime: { seconds: 1796600500 } } },
     usage: usageCore,
     cfg: { homeLayout: 'studio', binding: '__agCsPartialCheck' },
@@ -2360,7 +2364,13 @@ test('nonempty partial Home summary without complete local inventory cannot mark
       __agCsPartialCheck: (raw) => {
         const msg = JSON.parse(raw);
         if (msg.action === 'usageCacheLoad') {
+          loadedCount += 1;
           queueMicrotask(() => rt?.onUsageCacheResult({ requestId: msg.requestId, action: 'load', ok: true, records: disk }));
+        } else if (msg.action === 'listLocalConversations') {
+          queueMicrotask(() => rt?.onUsageCacheResult({
+            requestId: msg.requestId, action: 'listLocal', ok: true, complete: true,
+            files: [{ id: activeLocalId, mtimeSec: 1796600000, size: 1024 }],
+          }));
         } else if (msg.action === 'usageCacheSave') {
           savedDeltas.push(msg);
           queueMicrotask(() => rt?.onUsageCacheResult({ requestId: msg.requestId, action: 'save', ok: true, count: Object.keys(disk).length }));
@@ -2369,11 +2379,36 @@ test('nonempty partial Home summary without complete local inventory cannot mark
     },
   });
   rt = h.runtime;
+  // Intentionally leave cloudOnlyCascadeIds empty to verify cold-restart cloud detection via persisted rec.cloud.
+  // Also verify sanitizeUsageCacheRecord preserves cloud=true across disk roundtrips.
+  const tmpCloudDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cs-cloud-cache-'));
+  try {
+    const tmpCloudFile = path.join(tmpCloudDir, 'usage-cache.json');
+    await cdp.mergeAndSaveUsageCache({ upsert: { [activeCloudId]: disk[activeCloudId] } }, tmpCloudFile);
+    assert.equal(cdp.readUsageCache(tmpCloudFile)[activeCloudId]?.cloud, true, 'disk cache must preserve cloud=true');
+  } finally {
+    fs.rmSync(tmpCloudDir, { recursive: true, force: true });
+  }
+
+  // 1. Before local directory scan completes: neither active local nor active cloud record may be marked deleted
   await h.runtime.refreshUsageRollup(true);
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(h.runtime.usageRecords.get(activeId)?.deleted, undefined, 'active record must stay active while local inventory is incomplete');
-  const emittedDelete = savedDeltas.some((d) => d.deletedFlags && Object.hasOwn(d.deletedFlags, activeId));
-  assert.equal(emittedDelete, false, 'partial summary must not emit deletedFlags for active record');
+  assert.equal(loadedCount, 1, 'persistent usage cache must actually load before checking deletion gate');
+  assert.ok(h.runtime.usageRecords.has(activeLocalId), 'active local record must be loaded into usageRecords');
+  assert.ok(h.runtime.usageRecords.has(activeCloudId), 'active cloud record must be loaded into usageRecords');
+  assert.equal(h.runtime.usageRecords.get(activeLocalId).deleted, undefined, 'local record stays active while local inventory is incomplete');
+  assert.equal(h.runtime.usageRecords.get(activeCloudId).deleted, undefined, 'cloud record stays active under partial summary');
+
+  // 2. Even after a complete local directory scan finishes: absent cloud record must STILL stay active
+  await h.runtime.refreshLocalConversationFiles(true);
+  await h.runtime.refreshUsageRollup(true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(h.runtime.usageRecords.get(activeLocalId).deleted, undefined, 'local record present on disk stays active');
+  assert.equal(h.runtime.usageRecords.get(activeCloudId).deleted, undefined, 'cloud record stays active even with complete local inventory');
+  const emittedDelete = savedDeltas.some((d) =>
+    d.deletedFlags && (Object.hasOwn(d.deletedFlags, activeLocalId) || Object.hasOwn(d.deletedFlags, activeCloudId))
+  );
+  assert.equal(emittedDelete, false, 'partial summary must never emit deletedFlags for active local or cloud records');
 });
 
 test('renderer hydrates from persistent usage-cache.json across port changes and syncs orphan/large db via light metadata RPC', async () => {

@@ -1267,7 +1267,9 @@
   }
 
   function isCloudUsage(id, sum) {
-    return sum?.cloud === true || cloudOnlyCascadeIds.has(id);
+    return sum?.cloud === true ||
+      (typeof sum?.homeVersion === 'string' && sum.homeVersion.endsWith('|true')) ||
+      cloudOnlyCascadeIds.has(id);
   }
 
   function homeUsageVersion(id, sum) {
@@ -1291,6 +1293,7 @@
     const previous = usageRecords.get(id);
     if (!rec || (!hasHistoricalUsage(rec) && hasHistoricalUsage(previous))) return false;
     if (sum) rec.homeVersion = homeUsageVersion(id, sum);
+    if (isCloudUsage(id, sum) || rec.cloud === true) rec.cloud = true;
     if (sum?.orphanLocal) rec.orphanLocal = true;
     deferredUsage.delete(id);
     if (manualFailedUsage.delete(id)) manualFailedRevision++;
@@ -1640,10 +1643,12 @@
         continue;
       }
       const isCloudRec = isCloudUsage(id, rec);
-      // Never mark a record deleted from a partial or incomplete inventory:
+      // Never mark a record deleted without an authoritative complete inventory:
+      // - cloud conversations have no local disk inventory or host deletion signal, so preserve absent cloud records
       // - local records require a complete local conversations/ directory scan when the bridge is active
       // - non-orphan records require the full primary trajectorySummaries map (not a single-chat fallback)
-      if (!isCloudRec && !hasCompleteLocalInventory) continue;
+      if (isCloudRec) continue;
+      if (!hasCompleteLocalInventory) continue;
       if (!rec?.orphanLocal && !hasPrimarySummaries) continue;
       if (hasHistoricalUsage(rec)) {
         // The conversation was deleted in the host, but its past token usage stays in the rollup.
