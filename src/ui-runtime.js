@@ -47,25 +47,25 @@
         }
         localStorage.setItem(STORAGE_FILE_CFG_KEY, baseJson);
         localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(merged));
-        return { ...base, ...merged };
+        return { ...base, ...merged, sidebarExtensionsSection: false };
       }
       if (!prevBaseJson) localStorage.setItem(STORAGE_FILE_CFG_KEY, baseJson);
-      return { ...base, ...saved };
+      return { ...base, ...saved, sidebarExtensionsSection: false };
     } catch {
-      return { ...base };
+      return { ...base, sidebarExtensionsSection: false };
     }
   }
 
   function isAllFeaturesDisabled(cfg) {
     // Child settings (ripple, placeholder, page translation, translation depth, effort accent, HUD children under
-    // usageStatsEnabled, compact preset/text and pinned IDs) have no independent renderer lifecycle
-    // when their parent toggle is off. Schema/launcher/channel/polling settings alone likewise need
-    // no renderer hooks.
+    // usageStatsEnabled, compact preset/text and pinned IDs) and locked Labs demos (sidebarExtensionsSection)
+    // have no independent renderer lifecycle when their parent toggle is off. Schema/launcher/channel/polling
+    // settings alone likewise need no renderer hooks.
     return cfg.language === 'en' && cfg.palette === 'host' && cfg.homeLayout === 'off' &&
       cfg.stepTimelineStyle === 'off' && cfg.mascot === 'off' && cfg.logoInk === 'host' &&
       cfg.pinRightPane === 'off' && cfg.effortSliderStyle === 'off' &&
       cfg.compactChatLayout !== true && cfg.windowUnreadBadge !== true &&
-      cfg.sidebarPolish !== true && cfg.sidebarEmptyCollapse !== true && cfg.sidebarExtensionsSection !== true &&
+      cfg.sidebarPolish !== true && cfg.sidebarEmptyCollapse !== true &&
       ['glassEffect', 'composerRestyle', 'workedForSummary', 'usageStatsEnabled', 'smoothCaret',
         'sidebarRestyle', 'sidebarCompact', 'compactEnhance', 'periodicSelector', 'orchestratorSwitch',
         'fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu',
@@ -269,6 +269,7 @@
       } else {
         try { cfg = { ...cfg, ...JSON.parse(localStorage.getItem(STORAGE_SETTINGS_KEY) || '{}') }; } catch {}
       }
+      cfg.sidebarExtensionsSection = false;
       reconcile();
     }
 
@@ -650,13 +651,15 @@
         runtime.openPsDrawer._agCsRefreshContent();
       }
     }
-    if (cfg.homeLayout === 'studio' && findHomeRoot()) {
-      void runtime.refreshLocalConversationFiles?.(false);
-      refreshUsageRollup(false);
-    } else {
-      setTimeout(() => {
-        if (!runtime.destroyed) void runtime.ensurePersistentUsageCacheLoaded?.();
-      }, 0);
+    if (cfg.homeLayout === 'studio') {
+      if (findHomeRoot()) {
+        void runtime.refreshLocalConversationFiles?.(false);
+        refreshUsageRollup(false);
+      } else {
+        setTimeout(() => {
+          if (!runtime.destroyed && cfg.homeLayout === 'studio') void runtime.ensurePersistentUsageCacheLoaded?.();
+        }, 0);
+      }
     }
     scheduleSync();
   }
@@ -1633,13 +1636,15 @@
     syncConversationStyles();
     applyRootAttrs();
     runSync();
-    if (cfg.homeLayout === 'studio' && findHomeRoot()) {
-      void runtime.refreshLocalConversationFiles?.(false);
-      refreshUsageRollup(false);
-    } else {
-      setTimeout(() => {
-        if (!runtime.destroyed) void runtime.ensurePersistentUsageCacheLoaded?.();
-      }, 0);
+    if (cfg.homeLayout === 'studio') {
+      if (findHomeRoot()) {
+        void runtime.refreshLocalConversationFiles?.(false);
+        refreshUsageRollup(false);
+      } else {
+        setTimeout(() => {
+          if (!runtime.destroyed && cfg.homeLayout === 'studio') void runtime.ensurePersistentUsageCacheLoaded?.();
+        }, 0);
+      }
     }
   }
 
@@ -1766,6 +1771,7 @@
   function refresh(next) {
     const previous = cfg;
     cfg = next;
+    if (cfg.homeLayout !== 'studio') runtime.cancelHomeUsageWork?.();
     if (cfg.usageStatsEnabled === false) runtime.cancelNativeQuotaRefresh();
     refreshFileMenus(previous);
     hydrateToolbarPluginIcons(cfg.pinnedPluginIcons);

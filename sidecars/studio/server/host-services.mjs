@@ -122,7 +122,7 @@ async function callHost(service, method, body, {
       failures = new Map();
       listFailuresByFetch.set(fetchFn, failures);
     }
-    const key = JSON.stringify([addr, csrf]);
+    const key = JSON.stringify([addr, csrf, payload]);
     const failure = failures.get(key);
     if ((!fresh || respectFailureCooldown) && failure && Date.now() < failure.retryAt) {
       return { ok: false, reason: failure.reason };

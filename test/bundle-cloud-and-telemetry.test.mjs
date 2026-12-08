@@ -1212,7 +1212,7 @@ test('stale async fetchActiveConvo response is discarded when reused composer ca
 // Isolated renderer factory tests: real runtime parts, deterministic host/service doubles.
 const rollupKey = 'agClaudeStyle.trajRollup.v1';
 
-function rendererHarness({ svc, summaries = {}, states = {}, usage = {}, home = null, dom, storage, win = null }) {
+function rendererHarness({ svc, summaries = {}, states = {}, usage = {}, home = null, dom, storage, win = null, cfg = {} }) {
   let now = Date.UTC(2026, 11, 6, 12, 30);
   const store = { getState: () => ({ trajectorySummaries: { summaries } }) };
   const ctx = { peek: (id) => states[id] && { getState: () => states[id] }, getAgentStates: () => new Map() };
@@ -1225,7 +1225,7 @@ function rendererHarness({ svc, summaries = {}, states = {}, usage = {}, home = 
     ...(win ? { window: win } : {}),
     Date: class extends Date { static now() { return now; } } };
   const runtime = {
-    cfg: { homeLayout: 'studio' }, setTimeout, clearTimeout, snapshotWaiters: new Set(), scheduleSync() {},
+    cfg: { homeLayout: 'studio', ...cfg }, setTimeout, clearTimeout, snapshotWaiters: new Set(), scheduleSync() {},
     activeTrajCache: new Map(), subagentTrajCache: new Map(), pruneMapCache() {}, getKnownMaxContextForCard: () => 0,
     STORAGE_USAGE_CACHE_KEY: rollupKey, getLang: () => 'en', uiText: i18nLocales.getUiStrings,
     usageCore: {
@@ -2001,14 +2001,23 @@ test('Manual failure does not pollute passive cooldown, closing Studio Home stop
     sharedStorage.setItem(rollupKey, JSON.stringify(onDisk));
 
     // Window B marks sharedChat & prunedActiveByA deleted (missing from summariesB) and saves winB.
+    // Because Window A already updated sharedChat on disk to a newer revision (lastModifiedSec: 2000, calls: 80),
+    // Window B's stale deleted flag observation must be rejected so active records are never wrongly deleted.
     await b.runtime.refreshUsageRollup(true);
     await b.runtime.fetchActiveConvo('winB');
     const saved = JSON.parse(sharedStorage.getItem(rollupKey));
     assert.deepEqual(Object.keys(saved).sort(), ['sharedChat', 'winA', 'winB']);
     assert.equal(saved.sharedChat.calls, 80, 'deleted flag patch must preserve newer usage count on disk');
-    assert.equal(saved.sharedChat.deleted, true);
+    assert.equal(saved.sharedChat.deleted, undefined, 'stale window observation must not mark newer disk record deleted');
     assert.equal(Object.hasOwn(saved, 'prunedByA'), false, 'unrelated save must not resurrect record pruned by another window');
     assert.equal(Object.hasOwn(saved, 'prunedActiveByA'), false, 'deleted flag patch must not resurrect record pruned by another window');
+
+    // A window that observes the current revision (lastModifiedSec: 2000, calls: 80) CAN mark it deleted.
+    const c = rendererHarness({ svc, summaries: summariesB, storage: sharedStorage, usage: usageCore });
+    await c.runtime.refreshUsageRollup(true);
+    const savedAfterCurrent = JSON.parse(sharedStorage.getItem(rollupKey));
+    assert.equal(savedAfterCurrent.sharedChat.calls, 80);
+    assert.equal(savedAfterCurrent.sharedChat.deleted, true);
   }
 
   // 4. Midnight date rollover invalidates both rollup aggregation cache and non-forced renderHomePanel DOM.
@@ -2184,9 +2193,22 @@ test('persistent usage-cache.json merges deltas safely across restarts and listL
     upsert: { [idA]: recA, __proto__: { polluted: true } },
   }, cacheFile);
 
-  // Deleted flag patch applies only to existing keys and preserves counts; non-existent key is not resurrected.
+  // Unversioned or stale deleted flag must NOT mark an active record deleted or trigger tombstone pruning.
   await cdp.mergeAndSaveUsageCache({
     deletedFlags: { [idA]: true, [idB]: true },
+  }, cacheFile);
+  assert.equal(cdp.readUsageCache(cacheFile)[idA]?.deleted, undefined, 'unversioned deleted=true must be rejected');
+  await cdp.mergeAndSaveUsageCache({
+    deletedFlags: { [idA]: { deleted: true, lastModifiedSec: recA.lastModifiedSec - 10, calls: recA.calls } },
+  }, cacheFile);
+  assert.equal(cdp.readUsageCache(cacheFile)[idA]?.deleted, undefined, 'stale deleted=true must be rejected');
+
+  // Versioned deleted flag patch matching current revision applies only to existing keys and preserves counts.
+  await cdp.mergeAndSaveUsageCache({
+    deletedFlags: {
+      [idA]: { deleted: true, lastModifiedSec: recA.lastModifiedSec, calls: recA.calls },
+      [idB]: { deleted: true, lastModifiedSec: recA.lastModifiedSec, calls: 1 },
+    },
   }, cacheFile);
 
   // Stale upsert (fewer calls / older lastModifiedSec) cannot downgrade newer disk record
@@ -2201,13 +2223,24 @@ test('persistent usage-cache.json merges deltas safely across restarts and listL
   assert.equal(({}).polluted, undefined);
 
   // Active (non-deleted) record with calls cannot be erased by stale removed[]
-  await cdp.mergeAndSaveUsageCache({ deletedFlags: { [idA]: false } }, cacheFile);
-  await cdp.mergeAndSaveUsageCache({ removed: [idA] }, cacheFile);
+  await cdp.mergeAndSaveUsageCache({ deletedFlags: { [idA]: { deleted: false, lastModifiedSec: recA.lastModifiedSec, calls: recA.calls } } }, cacheFile);
+  await cdp.mergeAndSaveUsageCache({ removed: [{ id: idA, lastModifiedSec: recA.lastModifiedSec, calls: recA.calls }] }, cacheFile);
   assert.equal(cdp.readUsageCache(cacheFile)[idA]?.calls, 5648);
 
-  // Removing a deleted record records a tombstone so a stale upsert cannot resurrect it
-  await cdp.mergeAndSaveUsageCache({ deletedFlags: { [idA]: true } }, cacheFile);
-  await cdp.mergeAndSaveUsageCache({ removed: [idA] }, cacheFile);
+  // Stale deletion in a full 2000-deleted cache cannot prune an active record into a tombstone
+  const fullDeletedUpsert = {};
+  for (let i = 0; i < 2000; i += 1) {
+    const cid = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+    fullDeletedUpsert[cid] = { ...recA, cascadeId: cid, lastModifiedSec: recA.lastModifiedSec + 100 + i, deleted: true };
+  }
+  await cdp.mergeAndSaveUsageCache({ upsert: fullDeletedUpsert }, cacheFile);
+  await cdp.mergeAndSaveUsageCache({ deletedFlags: { [idA]: { deleted: true, lastModifiedSec: recA.lastModifiedSec - 1, calls: recA.calls } } }, cacheFile);
+  assert.equal(cdp.readUsageCache(cacheFile)[idA]?.calls, 5648, 'stale deleted flag must not prune active record at 2000-deleted cap');
+  assert.equal(cdp.readUsageCache(cacheFile)[idA]?.deleted, undefined);
+
+  // Removing a deleted record with current revision records a tombstone so a stale upsert cannot resurrect it
+  await cdp.mergeAndSaveUsageCache({ deletedFlags: { [idA]: { deleted: true, lastModifiedSec: recA.lastModifiedSec, calls: recA.calls } } }, cacheFile);
+  await cdp.mergeAndSaveUsageCache({ removed: [{ id: idA, lastModifiedSec: recA.lastModifiedSec, calls: recA.calls }] }, cacheFile);
   assert.equal(Object.hasOwn(cdp.readUsageCache(cacheFile), idA), false);
   await cdp.mergeAndSaveUsageCache({ upsert: { [idA]: { ...recA, calls: 5 } } }, cacheFile);
   assert.equal(Object.hasOwn(cdp.readUsageCache(cacheFile), idA), false, 'stale upsert must not resurrect tombstoned record');
@@ -2240,23 +2273,63 @@ test('persistent usage-cache.json merges deltas safely across restarts and listL
   await cdp.handleUsageCacheBinding({
     msg: { action: 'usageCacheLoad', requestId: 'req-load-1' },
     session, executionContextId: 3, trustedSource, enabled: () => true,
+    config: () => ({ homeLayout: 'studio' }),
     usageCacheFile: cacheFile, conversationsDir: convDir,
   });
   await cdp.handleUsageCacheBinding({
     msg: { action: 'listLocalConversations', requestId: 'req-list-1' },
     session, executionContextId: 3, trustedSource, enabled: () => true,
+    config: () => ({ homeLayout: 'studio' }),
     usageCacheFile: cacheFile, conversationsDir: convDir,
   });
+  // Disabling Studio Home blocks all usage-cache bridge operations (load, save, listLocal)
+  for (const action of ['usageCacheLoad', 'usageCacheSave', 'listLocalConversations']) {
+    await cdp.handleUsageCacheBinding({
+      msg: { action, requestId: 'req-home-off-' + action, upsert: { [idB]: recA } },
+      session, executionContextId: 3, trustedSource, enabled: () => true,
+      config: () => ({ homeLayout: 'off' }),
+      usageCacheFile: cacheFile, conversationsDir: convDir,
+    });
+  }
   frameUrl = 'https://127.0.0.1:4123/preview/untrusted';
   await cdp.handleUsageCacheBinding({
     msg: { action: 'usageCacheLoad', requestId: 'req-blocked' },
     session, executionContextId: 3, trustedSource, enabled: () => true,
+    config: () => ({ homeLayout: 'studio' }),
     usageCacheFile: cacheFile, conversationsDir: convDir,
   });
   assert.equal(evals.length, 2);
   assert.match(evals[0], /onUsageCacheResult/);
   assert.match(evals[0], new RegExp(idA));
   assert.match(evals[1], new RegExp(idB));
+  assert.equal(Object.hasOwn(cdp.readUsageCache(cacheFile), idB), false, 'disabled Home must not persist writes');
+});
+
+test('disabling homeLayout stops renderer usage-cache loads, inspector writes, and cancels pending persistence', async () => {
+  const bridgeCalls = [];
+  const storage = new Map();
+  const svc = {
+    async getCascadeTrajectory() {
+      return { trajectory: { steps: perfSteps(), generatorMetadata: [perfGM()] } };
+    },
+  };
+  const h = rendererHarness({
+    svc,
+    summaries: { active1: { stepCount: 2, lastModifiedTime: { seconds: 1796600100 } } },
+    storage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    usage: usageCore,
+    cfg: { homeLayout: 'off', binding: '__agCsTestUsage' },
+    win: { __agCsTestUsage: (raw) => bridgeCalls.push(JSON.parse(raw)) },
+  });
+  await h.runtime.ensurePersistentUsageCacheLoaded();
+  await h.runtime.refreshLocalConversationFiles(true);
+  await h.runtime.fetchActiveConvo('active1');
+  assert.equal(bridgeCalls.length, 0, 'homeLayout=off must never call usageCacheLoad/Save/listLocal');
+  assert.equal(storage.size, 0, 'homeLayout=off must not write localStorage usage rollup');
 });
 
 test('renderer hydrates from persistent usage-cache.json across port changes and syncs orphan/large db via light metadata RPC', async () => {

@@ -496,7 +496,9 @@ async function watch({
           }
           if (msg?.action === 'usageCacheLoad' || msg?.action === 'usageCacheSave' || msg?.action === 'listLocalConversations') {
             await cdpApi.handleUsageCacheBinding({
-              msg, session, executionContextId, trustedSource, enabled: () => !entry.retired && enabled(),
+              msg, session, executionContextId, trustedSource,
+              enabled: () => !entry.retired && enabled(),
+              config: () => cdpApi.readConfig(),
             });
             return;
           }

@@ -174,6 +174,7 @@ async function performFileMenuAction(data, {
   pluginsRoot = path.join(homedir(), '.gemini', 'config', 'plugins'),
   appDataDir = path.join(homedir(), '.gemini', 'antigravity'), executable = isExecutable,
   config = () => cdp.readConfig(), stillCurrent = hostEnabled, nativeAction = cdp.openLocalFileActionAsync,
+  validateWindowsPath = (uri, childEnv) => cdp.validateWindowsLocalFileUriAsync(uri, { platform, childEnv }),
   launch = spawnDetachedSafe, clipboard = copyWindowsFile,
 } = {}) {
   const explicitSource = data?.source;
@@ -190,6 +191,18 @@ async function performFileMenuAction(data, {
     allowExternalChatActions && !allowedRoots && explicitSource === 'chat' &&
     (mode === 'reveal' || mode === 'open' || mode === 'copy-file')
   );
+  const childEnv = menuChildEnv(env, platform);
+  if (!await stillCurrent() || !enabled()) return fail('disabled');
+  if (platform === 'win32') {
+    // Enforce the native Windows local-drive & ReparsePoint policy before any filesystem traversal,
+    // tool discovery, Explorer fast path, or app launcher dispatch.
+    const rawTargetUri = 'file:///' + target.filename.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/').replace(/%3A/i, ':');
+    const winCheck = await validateWindowsPath(rawTargetUri, childEnv);
+    if (!winCheck?.ok) {
+      if (winCheck?.reason === 'not-found') return fail(externalChatAllowed ? 'not-found' : 'path-not-allowed');
+      return fail('invalid-path');
+    }
+  }
   let roots = null;
   if (!externalChatAllowed) {
     if (source === 'plugin') roots = [pluginsRoot];
@@ -233,7 +246,6 @@ async function performFileMenuAction(data, {
   if (!node) return fail(denyReason);
   const { canonical, directory } = node;
   const localUri = pathToFileURL(canonical).href;
-  const childEnv = menuChildEnv(env, platform);
   const native = mode => nativeAction({ mode, target: localUri, platform, childEnv });
   if (mode === 'open-plugin' || mode === 'open') return native('open');
   if (mode === 'reveal') return native('reveal');

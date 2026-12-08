@@ -979,7 +979,10 @@
           const mKey = normalizeModelCtxKey(analyzed.lastModel);
           if (mKey) knownModelMaxCtx.set(mKey, analyzed.maxContextTokens);
         }
-        if (res && analyzed && analyzed.calls > 0 && typeof usageCore.analyzeTrajectoryForUsage === 'function') {
+        if (
+          runtime.cfg?.homeLayout === 'studio' &&
+          res && analyzed && analyzed.calls > 0 && typeof usageCore.analyzeTrajectoryForUsage === 'function'
+        ) {
           try {
             const rec = usageCore.analyzeTrajectoryForUsage(res, sum, cascadeId);
             recordActiveUsage(cascadeId, rec, sumEntry ? sum : undefined);

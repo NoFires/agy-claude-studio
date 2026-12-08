@@ -907,11 +907,12 @@
   // ── Usage Rollup Store (Incremental localStorage + cross-restart plugin_data JSON cache) ──
   const usageRecords = new Map(); // cascadeId -> record
   const dirtyUsageIds = new Set();
-  const deletedFlagMutations = new Map(); // id -> boolean (deleted flag patch only, preserves newer disk counts)
-  const removedUsageIds = new Set();
+  const deletedFlagMutations = new Map(); // id -> { deleted, lastModifiedSec, calls }
+  const removedUsageIds = new Map(); // id -> { lastModifiedSec, calls }
   const persistUpsert = new Map();
-  const persistDeletedFlags = new Map();
-  const persistRemoved = new Set();
+  const persistDeletedFlags = new Map(); // id -> { deleted, lastModifiedSec, calls }
+  const persistRemoved = new Map(); // id -> { lastModifiedSec, calls }
+  let localCacheHydrated = false;
   const pendingUsageBridge = new Map(); // requestId -> { resolve, timer }
   let nextUsageBridgeId = 0;
   let persistentCacheLoaded = false;
@@ -943,9 +944,13 @@
   let modelsExpanded = false;
   let lastPanelRenderKey = '';
 
+  function isStudioHomeEnabled() {
+    return !runtime.destroyed && runtime.cfg?.homeLayout === 'studio';
+  }
+
   function hasUsageBridge() {
     const bindingName = runtime.cfg?.binding;
-    return !runtime.destroyed && Boolean(bindingName && typeof window !== 'undefined' && typeof window[bindingName] === 'function');
+    return isStudioHomeEnabled() && Boolean(bindingName && typeof window !== 'undefined' && typeof window[bindingName] === 'function');
   }
 
   function sendUsageBridge(payload, timeoutMs = 4000) {
@@ -990,22 +995,34 @@
     }
   }
 
+  function cancelHomeUsageWork() {
+    stopHistorySync();
+    teardownUsageCacheBridge();
+    persistUpsert.clear();
+    persistDeletedFlags.clear();
+    persistRemoved.clear();
+    dirtyUsageIds.clear();
+    deletedFlagMutations.clear();
+    removedUsageIds.clear();
+    usageCacheDirty = false;
+  }
+
   function hasPendingPersistDelta() {
     return persistUpsert.size > 0 || persistDeletedFlags.size > 0 || persistRemoved.size > 0;
   }
 
   function schedulePersistRetry() {
-    if (runtime.destroyed || persistRetryTimer || !hasPendingPersistDelta() || persistRetryAttempts >= 4) return;
+    if (!isStudioHomeEnabled() || persistRetryTimer || !hasPendingPersistDelta() || persistRetryAttempts >= 4) return;
     persistRetryAttempts += 1;
     const delay = Math.min(8000, 1500 * persistRetryAttempts);
     persistRetryTimer = setTimeout(() => {
       persistRetryTimer = null;
-      if (!runtime.destroyed && hasPendingPersistDelta()) void flushPersistentUsageCache();
+      if (isStudioHomeEnabled() && hasPendingPersistDelta()) void flushPersistentUsageCache();
     }, delay);
   }
 
   async function flushPersistentUsageCache() {
-    if (runtime.destroyed || persistSaveInFlight || !hasPendingPersistDelta()) return;
+    if (!isStudioHomeEnabled() || persistSaveInFlight || !hasPendingPersistDelta()) return;
     if (!hasUsageBridge()) return;
     if (persistRetryTimer) {
       clearTimeout(persistRetryTimer);
@@ -1013,10 +1030,10 @@
     }
     persistSaveInFlight = true;
     try {
-      while (!runtime.destroyed && hasPendingPersistDelta()) {
+      while (isStudioHomeEnabled() && hasPendingPersistDelta()) {
         const upsertEntries = Array.from(persistUpsert.entries());
         const deletedEntries = Array.from(persistDeletedFlags.entries());
-        const removedList = Array.from(persistRemoved.values());
+        const removedEntries = Array.from(persistRemoved.entries());
         persistUpsert.clear();
         persistDeletedFlags.clear();
         persistRemoved.clear();
@@ -1024,11 +1041,12 @@
           action: 'usageCacheSave',
           upsert: upsertEntries.length ? Object.fromEntries(upsertEntries) : undefined,
           deletedFlags: deletedEntries.length ? Object.fromEntries(deletedEntries) : undefined,
-          removed: removedList.length ? removedList : undefined,
+          removed: removedEntries.length ? removedEntries.map(([id, meta]) => ({ id, ...meta })) : undefined,
         }, 6000);
         if (!res?.ok) {
-          for (const id of removedList) {
-            if (!persistUpsert.has(id)) persistRemoved.add(id);
+          if (!isStudioHomeEnabled()) break;
+          for (const [id, meta] of removedEntries) {
+            if (!persistUpsert.has(id) && !persistRemoved.has(id)) persistRemoved.set(id, meta);
           }
           for (const [id, flag] of deletedEntries) {
             if (!persistRemoved.has(id) && !persistUpsert.has(id) && !persistDeletedFlags.has(id)) {
@@ -1049,13 +1067,15 @@
   }
 
   function ensurePersistentUsageCacheLoaded() {
-    if (persistentCacheLoaded || runtime.destroyed) return Promise.resolve(persistentCacheLoaded);
+    if (!isStudioHomeEnabled()) return Promise.resolve(false);
+    loadUsageCache();
+    if (persistentCacheLoaded) return Promise.resolve(true);
     if (persistentLoadPromise) return persistentLoadPromise;
     const bindingName = runtime.cfg?.binding;
     const send = bindingName && typeof window !== 'undefined' ? window[bindingName] : null;
     if (typeof send !== 'function') return Promise.resolve(false);
     persistentLoadPromise = sendUsageBridge({ action: 'usageCacheLoad' }, 5000).then((res) => {
-      if (!res?.ok || !res.records || typeof res.records !== 'object') return false;
+      if (!isStudioHomeEnabled() || !res?.ok || !res.records || typeof res.records !== 'object') return false;
       persistentCacheLoaded = true;
       let imported = false;
       for (const [id, rec] of Object.entries(res.records)) {
@@ -1087,9 +1107,9 @@
       if (imported) {
         usageHasData = true;
         usageRevision++;
-        if (!runtime.destroyed && wasHero && runtime.cfg.homeLayout === 'studio') renderHomePanel();
+        if (isStudioHomeEnabled() && wasHero) renderHomePanel();
       }
-      if (hasPendingPersistDelta()) void flushPersistentUsageCache();
+      if (isStudioHomeEnabled() && hasPendingPersistDelta()) void flushPersistentUsageCache();
       return true;
     }).catch(() => false).finally(() => {
       persistentLoadPromise = null;
@@ -1098,7 +1118,7 @@
   }
 
   function refreshLocalConversationFiles(force = false) {
-    if (runtime.destroyed) return Promise.resolve(false);
+    if (!isStudioHomeEnabled()) return Promise.resolve(false);
     const now = Date.now();
     if (!force && lastLocalFilesScanAt > 0 && now - lastLocalFilesScanAt < 15000) {
       return Promise.resolve(false);
@@ -1108,7 +1128,7 @@
     const send = bindingName && typeof window !== 'undefined' ? window[bindingName] : null;
     if (typeof send !== 'function') return Promise.resolve(false);
     localFilesScanPromise = sendUsageBridge({ action: 'listLocalConversations' }, 5000).then((res) => {
-      if (!res?.ok || !Array.isArray(res.files)) return false;
+      if (!isStudioHomeEnabled() || !res?.ok || !Array.isArray(res.files)) return false;
       localFilesLoaded = true;
       localFilesComplete = res.complete !== false;
       lastLocalFilesScanAt = Date.now();
@@ -1127,7 +1147,7 @@
         localConversationFiles.clear();
         for (const [k, v] of next.entries()) localConversationFiles.set(k, v);
         localFilesRevision++;
-        if (!runtime.destroyed && wasHero && runtime.cfg.homeLayout === 'studio') renderHomePanel();
+        if (isStudioHomeEnabled() && wasHero) renderHomePanel();
       }
       return true;
     }).catch(() => false).finally(() => {
@@ -1137,6 +1157,8 @@
   }
 
   function loadUsageCache() {
+    if (localCacheHydrated || !isStudioHomeEnabled()) return;
+    localCacheHydrated = true;
     try {
       const raw = JSON.parse(localStorage.getItem(STORAGE_USAGE_CACHE_KEY) || '{}');
       if (raw && typeof raw === 'object') {
@@ -1149,19 +1171,20 @@
   }
 
   function saveUsageCache() {
+    if (!isStudioHomeEnabled()) return;
     if (!usageCacheDirty) {
       if (hasPendingPersistDelta() && !persistSaveInFlight) void flushPersistentUsageCache();
       return;
     }
     // Stage incremental deltas for cross-restart plugin_data/usage-cache.json persistence.
-    for (const id of removedUsageIds) {
+    for (const [id, meta] of removedUsageIds.entries()) {
       persistUpsert.delete(id);
       persistDeletedFlags.delete(id);
-      persistRemoved.add(id);
+      persistRemoved.set(id, meta);
     }
-    for (const [id, isDeleted] of deletedFlagMutations.entries()) {
+    for (const [id, mutation] of deletedFlagMutations.entries()) {
       if (!persistRemoved.has(id) && !persistUpsert.has(id)) {
-        persistDeletedFlags.set(id, isDeleted);
+        persistDeletedFlags.set(id, mutation);
       }
     }
     for (const id of dirtyUsageIds) {
@@ -1182,16 +1205,28 @@
       const merged = {};
       let importedFromDisk = false;
       for (const [id, rec] of Object.entries(disk)) {
-        if (removedUsageIds.has(id) || !rec || typeof rec !== 'object') continue;
+        if (!rec || typeof rec !== 'object') continue;
+        if (removedUsageIds.has(id)) {
+          const rmMeta = removedUsageIds.get(id);
+          const diskMod = Number(rec.lastModifiedSec || 0);
+          const obsMod = Number(rmMeta?.lastModifiedSec || 0);
+          if (diskMod <= obsMod && (rec.deleted === true || Number(rec.calls || 0) === 0)) continue;
+        }
         merged[id] = rec;
         if (!usageRecords.has(id) && rec.days) {
           usageRecords.set(id, rec);
           importedFromDisk = true;
         }
       }
-      for (const [id, isDeleted] of deletedFlagMutations.entries()) {
+      for (const [id, mutation] of deletedFlagMutations.entries()) {
         if (removedUsageIds.has(id) || dirtyUsageIds.has(id)) continue;
         if (Object.hasOwn(merged, id)) {
+          const isDeleted = Boolean(mutation?.deleted);
+          const diskMod = Number(merged[id].lastModifiedSec || 0);
+          const obsMod = Number(mutation?.lastModifiedSec || 0);
+          const diskCalls = Number(merged[id].calls || 0);
+          const obsCalls = Number(mutation?.calls || 0);
+          if (isDeleted && (diskMod > obsMod || (diskMod === obsMod && diskCalls > obsCalls))) continue;
           const next = { ...merged[id] };
           if (isDeleted) next.deleted = true;
           else delete next.deleted;
@@ -1222,7 +1257,7 @@
     if (hasPendingPersistDelta()) void flushPersistentUsageCache();
   }
 
-  loadUsageCache();
+  if (isStudioHomeEnabled()) loadUsageCache();
 
   const MAX_DELETED_USAGE_RECORDS = 2000;
   function hasHistoricalUsage(rec) {
@@ -1273,6 +1308,8 @@
   }
 
   function recordActiveUsage(id, rec, sum) {
+    if (!isStudioHomeEnabled()) return;
+    loadUsageCache();
     if (recordUsage(id, rec, sum)) saveUsageCache();
   }
 
@@ -1328,16 +1365,16 @@
   function pruneDeletedUsageRecords() {
     const deleted = [];
     for (const [id, rec] of usageRecords.entries()) {
-      if (rec && rec.deleted) deleted.push([id, Number(rec.lastModifiedSec || 0)]);
+      if (rec && rec.deleted) deleted.push([id, Number(rec.lastModifiedSec || 0), Number(rec.calls || 0)]);
     }
     if (deleted.length <= MAX_DELETED_USAGE_RECORDS) return;
     deleted.sort((a, b) => a[1] - b[1]);
     for (let i = 0; i < deleted.length - MAX_DELETED_USAGE_RECORDS; i += 1) {
-      const id = deleted[i][0];
+      const [id, lastModifiedSec, calls] = deleted[i];
       usageRecords.delete(id);
       dirtyUsageIds.delete(id);
       deletedFlagMutations.delete(id);
-      removedUsageIds.add(id);
+      removedUsageIds.set(id, { lastModifiedSec, calls });
     }
   }
 
@@ -1584,28 +1621,45 @@
       if (presentIds.has(id)) {
         if (rec && rec.deleted) {
           delete rec.deleted;
-          if (!dirtyUsageIds.has(id)) deletedFlagMutations.set(id, false);
+          if (!dirtyUsageIds.has(id)) {
+            deletedFlagMutations.set(id, {
+              deleted: false,
+              lastModifiedSec: Number(rec.lastModifiedSec || 0),
+              calls: Number(rec.calls || 0),
+            });
+          }
           removedUsageIds.delete(id);
           deletedStateMutated = true;
         }
         continue;
       }
       if (hasHistoricalUsage(rec)) {
-        // Gate orphan deletion until a complete local directory scan succeeds so a racing or
-        // truncated/partial scan never falsely marks live orphan files deleted.
+        // Gate deletion until the corresponding source list is populated so incomplete/empty
+        // Redux summaries or racing local scans never falsely mark live records deleted.
         if (rec?.orphanLocal && hasUsageBridge() && (!localFilesLoaded || !localFilesComplete)) continue;
+        if (!rec?.orphanLocal && entries.length === 0) continue;
         // The conversation was deleted in the host, but its past token usage stays in the rollup.
         if (rec && !rec.deleted) {
           rec.deleted = true;
-          if (!dirtyUsageIds.has(id)) deletedFlagMutations.set(id, true);
+          if (!dirtyUsageIds.has(id)) {
+            deletedFlagMutations.set(id, {
+              deleted: true,
+              lastModifiedSec: Number(rec.lastModifiedSec || 0),
+              calls: Number(rec.calls || 0),
+            });
+          }
           removedUsageIds.delete(id);
           deletedStateMutated = true;
         }
       } else {
+        if (!rec?.orphanLocal && entries.length === 0) continue;
         usageRecords.delete(id);
         dirtyUsageIds.delete(id);
         deletedFlagMutations.delete(id);
-        removedUsageIds.add(id);
+        removedUsageIds.set(id, {
+          lastModifiedSec: Number(rec?.lastModifiedSec || 0),
+          calls: Number(rec?.calls || 0),
+        });
         deletedStateMutated = true;
       }
     }
@@ -2452,7 +2506,7 @@
 
   return {
     syncWindowUnreadConfig, teardownWindowUnreadBadge, pollUnreadStore,
-    onUsageCacheResult, teardownUsageCacheBridge, ensurePersistentUsageCacheLoaded, refreshLocalConversationFiles,
+    onUsageCacheResult, teardownUsageCacheBridge, cancelHomeUsageWork, ensurePersistentUsageCacheLoaded, refreshLocalConversationFiles,
     cloudOnlyCascadeIds, MAX_HOME_FULL_STEPS, sameCascadeId, ensureHooks, findCascadeAgentStateProvider,
     unwatchAllAgentStateProviders, watchAgentStateProvider, resolveTrajectoryPayload,
     findHomeRoot, findHomeGreeting, isHomeComposer, isHostViewHidden, pickPrimaryComposer,

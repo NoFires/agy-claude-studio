@@ -817,7 +817,7 @@ test('ListConversations times out once per host, permits fresh probes and retrie
   t.mock.timers.tick(4000);
   assert.equal(signal.aborted, true);
   for (const result of await Promise.all([first, concurrent])) assert.equal(result.reason, 'timeout');
-  assert.equal((await list({ parentConversationId: 'root' })).reason, 'timeout');
+  assert.equal((await list()).reason, 'timeout', 'repeated identical root request hits failure cooldown immediately');
   assert.equal(calls, 1);
 
   available = true;
@@ -1401,4 +1401,45 @@ test('getLiveTasksApi({ fresh: true }) bypasses positive caches while still resp
   assert.equal(count('ListConversations'), 1, 'failed ListConversations stays in cooldown even on fresh live-tasks');
   assert.equal(count('GetAllCascadeTrajectories'), 2, 'fresh read bypasses 3s index cache');
   assert.equal(count('GetCascadeTrajectorySteps'), 2, 'fresh read bypasses activity cache');
+});
+
+test('per-parent child ListConversations failure cooldown does not poison root ListConversations', async (t) => {
+  const { callConversationService } = await import('../sidecars/studio/server/host-services.mjs');
+  t.mock.timers.enable({ apis: ['Date'] });
+  const seenBodies = [];
+  const env = { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:9199', ANTIGRAVITY_CSRF_TOKEN: 'scope-tok' };
+  const fetchFn = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    seenBodies.push(body);
+    if (body.parentConversationId === 'child-parent-1') {
+      return { ok: false, status: 503 };
+    }
+    return { ok: true, json: async () => ({ conversations: [{ id: 'root-1' }] }) };
+  };
+
+  const childFail = await callConversationService(
+    'ListConversations',
+    { pageSize: 30, parentConversationId: 'child-parent-1', includeArchived: false },
+    { env, fetchFn, fresh: true, respectFailureCooldown: true }
+  );
+  assert.equal(childFail.ok, false);
+  assert.equal(childFail.reason, 'http_503');
+
+  // Root list must still succeed immediately instead of inheriting child-parent-1's 30s cooldown
+  const rootOk = await callConversationService(
+    'ListConversations',
+    { pageSize: 30, includeArchived: false },
+    { env, fetchFn, fresh: true, respectFailureCooldown: true }
+  );
+  assert.equal(rootOk.ok, true);
+  assert.equal(rootOk.data.conversations[0].id, 'root-1');
+
+  // Same failing child request stays in cooldown without hitting fetch again
+  const childCooldown = await callConversationService(
+    'ListConversations',
+    { pageSize: 30, parentConversationId: 'child-parent-1', includeArchived: false },
+    { env, fetchFn, fresh: true, respectFailureCooldown: true }
+  );
+  assert.equal(childCooldown.ok, false);
+  assert.equal(seenBodies.length, 2);
 });

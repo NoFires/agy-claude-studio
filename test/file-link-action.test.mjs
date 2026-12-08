@@ -402,6 +402,32 @@ test('right tree resolves only local row data under open aux tree; no guess, get
   f.api.handleFileMenuResult({ ...request, ok: true, tools: [{ id: 'finder' }] });
   assert.equal(f.context.runtime.openFileMenu, null);
   assert.equal(buttonFor(discovery, 'Finder'), undefined);
+
+  // On loopback HTTP non-conversation routes (e.g. Home '/'), tree context menu must stay native
+  // to match cdp.js isBindingDocument() and avoid 15s bridge timeouts.
+  const prevLoc = f.context.location;
+  f.context.location = { protocol: 'https:', hostname: '127.0.0.1', pathname: '/' };
+  native(row);
+  f.context.location = { protocol: 'https:', hostname: '127.0.0.1', pathname: '/c/12345678-1234-4234-8234-123456789abc' };
+  const convoMenu = openMenu(f, row);
+  assert.ok(convoMenu, 'tree menu opens on loopback /c/<uuid> route');
+  f.context.location = prevLoc;
+});
+
+test('Windows Explorer reveal fast path enforces native local-drive/ReparsePoint check before spawning Explorer', async () => {
+  if (process.platform !== 'win32') return;
+  const okFs = { lstatSync: () => ({ isSymbolicLink: () => false }) };
+  let validated = 0;
+  const res = await cdp.openLocalFileActionAsync({
+    mode: 'reveal',
+    target: 'file:///Z:/mapped/secret.md',
+    platform: 'win32',
+    fsApi: okFs,
+    validateWindowsPath: async () => { validated++; return { ok: false, reason: 'invalid-path' }; },
+  });
+  assert.equal(validated, 1);
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'invalid-path');
 });
 
 test('a recycled tree row follows only the committed alternate and declines ambiguous metadata', () => {

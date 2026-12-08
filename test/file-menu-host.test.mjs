@@ -327,3 +327,30 @@ test('plugin route binding allows /customizations/installed for plugin source an
   });
   assert.equal(sent.length, 1);
 });
+
+test('Windows native local-drive and ReparsePoint validation gates every file-menu mode before traversal or launch', async t => {
+  const f = fixture(t);
+  let validateCalls = 0;
+  let toolChecks = 0;
+  const opts = {
+    ...settings,
+    platform: 'win32',
+    allowedRoots: [f.root],
+    validateWindowsPath: async (uri) => {
+      validateCalls++;
+      return uri.toLowerCase().includes('/z:/') ? { ok: false, reason: 'invalid-path' } : { ok: true };
+    },
+    executable: () => { toolChecks++; return true; },
+    launch: () => assert.fail('rejected Windows path must never launch'),
+    nativeAction: () => assert.fail('rejected Windows path must never dispatch native action'),
+    clipboard: () => assert.fail('rejected Windows path must never touch clipboard'),
+  };
+  const mappedUri = 'file:///Z:/mapped/secret.md';
+  for (const mode of ['reveal', 'open', 'copy-file', 'list-tools', 'open-with']) {
+    const res = await performFileMenuAction({ source: 'chat', mode, uri: mappedUri, toolId: 'vscode' }, opts);
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'invalid-path', `${mode} must fail with invalid-path on mapped drive`);
+  }
+  assert.equal(validateCalls, 5);
+  assert.equal(toolChecks, 0, 'tool discovery must not run after Windows drive/reparse rejection');
+});

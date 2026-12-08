@@ -242,7 +242,17 @@
     return { ...file, source: 'plugin', target: card, control, enabled: state === 'true' };
   }
 
+  function isLoopbackConversationRoute() {
+    if (typeof location !== 'object' || !location) return true;
+    const proto = String(location.protocol || '');
+    const host = String(location.hostname || '').toLowerCase();
+    const isLoopbackHttp = /^https?:$/i.test(proto) && (host === '127.0.0.1' || host === 'localhost' || host === '[::1]');
+    if (!isLoopbackHttp) return true;
+    return /^\/c\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i.test(String(location.pathname || ''));
+  }
+
   function treeInfo(el) {
+    if (!isLoopbackConversationRoute()) return null;
     const row = el.closest('[role="treeitem"]');
     const tree = row?.closest('[role="tree"]');
     if (!tree?.closest('[data-aux-pane-open="true"]')) return null;

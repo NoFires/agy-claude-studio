@@ -7,7 +7,7 @@ const { execFileSync, spawn } = require('child_process');
 
 const STYLE_ID = 'ag-claude-studio-css';
 const LEGACY_STYLE_ID = 'ag-claude-style-css';
-const PLUGIN_VERSION = '2.4.2';
+const PLUGIN_VERSION = '2.5.0';
 const SETTING_BINDING = '__agClaudeStudioSetting';
 const STARTUP_GRACE_SECONDS = 90;
 const IS_MAC = process.platform === 'darwin';
@@ -393,6 +393,8 @@ function sanitizeConfig(raw) {
       }
     }
   }
+  // Locked off while sidebar extensions remains a Labs demo.
+  out.sidebarExtensionsSection = false;
   if (!Number.isInteger(out.pollIntervalMs) || out.pollIntervalMs < 250 || out.pollIntervalMs > 60000) {
     out.pollIntervalMs = DEFAULT_CONFIG.pollIntervalMs;
   }
@@ -1171,16 +1173,26 @@ function mergeAndSaveUsageCacheSync(patch, filePath = USAGE_CACHE_FILE) {
   const { conversations: merged, tombstones } = readUsageCacheEnvelopeStrict(filePath);
   const removedSet = new Set();
   if (Array.isArray(patch?.removed)) {
-    for (const id of patch.removed) {
+    for (const rawEntry of patch.removed) {
+      const isObj = rawEntry && typeof rawEntry === 'object' && !Array.isArray(rawEntry);
+      const id = isObj ? rawEntry.id : rawEntry;
       if (!isSafeCacheKey(id)) continue;
-      // Only remove pruned deleted or zero-call records so a stale window cannot erase an active record.
-      if (!Object.hasOwn(merged, id) || merged[id].deleted === true || Number(merged[id].calls || 0) === 0) {
-        if (Object.hasOwn(merged, id)) {
-          tombstones[id] = Math.max(Number(tombstones[id] || 0), Number(merged[id].lastModifiedSec || 0), 1);
-        }
+      const obsMod = isObj && Number.isFinite(Number(rawEntry.lastModifiedSec)) ? Number(rawEntry.lastModifiedSec) : NaN;
+      const obsCalls = isObj && Number.isFinite(Number(rawEntry.calls)) ? Number(rawEntry.calls) : NaN;
+      // Only remove pruned deleted or zero-call records whose disk revision is not newer than observed.
+      if (!Object.hasOwn(merged, id)) {
         removedSet.add(id);
-        delete merged[id];
+        continue;
       }
+      const existing = merged[id];
+      if (existing.deleted !== true && Number(existing.calls || 0) > 0) continue;
+      const exMod = Number(existing.lastModifiedSec || 0);
+      const exCalls = Number(existing.calls || 0);
+      if (!Number.isFinite(obsMod) && exMod > 0) continue;
+      if (Number.isFinite(obsMod) && (exMod > obsMod || (exMod === obsMod && Number.isFinite(obsCalls) && exCalls > obsCalls))) continue;
+      tombstones[id] = Math.max(Number(tombstones[id] || 0), exMod, 1);
+      removedSet.add(id);
+      delete merged[id];
     }
   }
   const upsertSet = new Set();
@@ -1200,14 +1212,25 @@ function mergeAndSaveUsageCacheSync(patch, filePath = USAGE_CACHE_FILE) {
     }
   }
   if (patch?.deletedFlags && typeof patch.deletedFlags === 'object' && !Array.isArray(patch.deletedFlags)) {
-    for (const [id, flag] of Object.entries(patch.deletedFlags)) {
+    for (const [id, rawFlag] of Object.entries(patch.deletedFlags)) {
       if (!isSafeCacheKey(id) || removedSet.has(id) || upsertSet.has(id)) continue;
-      if (Object.hasOwn(merged, id)) {
-        const next = { ...merged[id] };
-        if (flag === true) next.deleted = true;
-        else delete next.deleted;
-        merged[id] = next;
+      if (!Object.hasOwn(merged, id)) continue;
+      const isObj = rawFlag && typeof rawFlag === 'object' && !Array.isArray(rawFlag);
+      const flag = isObj ? rawFlag.deleted : rawFlag;
+      if (typeof flag !== 'boolean') continue;
+      if (flag === true) {
+        // Require observed revision so a stale or unversioned window cannot mark an active record deleted and trigger tombstone pruning.
+        const obsMod = isObj && Number.isFinite(Number(rawFlag.lastModifiedSec)) ? Number(rawFlag.lastModifiedSec) : NaN;
+        const obsCalls = isObj && Number.isFinite(Number(rawFlag.calls)) ? Number(rawFlag.calls) : NaN;
+        if (!Number.isFinite(obsMod)) continue;
+        const exMod = Number(merged[id].lastModifiedSec || 0);
+        const exCalls = Number(merged[id].calls || 0);
+        if (exMod > obsMod || (exMod === obsMod && Number.isFinite(obsCalls) && exCalls > obsCalls)) continue;
       }
+      const next = { ...merged[id] };
+      if (flag === true) next.deleted = true;
+      else delete next.deleted;
+      merged[id] = next;
     }
   }
   const deleted = [];
@@ -1322,14 +1345,16 @@ function listLocalConversationFiles(conversationsDir = resolveHostConversationsD
 
 async function handleUsageCacheBinding({
   msg, session, executionContextId, trustedSource, enabled,
+  config = () => readConfig(),
   usageCacheFile = USAGE_CACHE_FILE,
   conversationsDir = resolveHostConversationsDir(),
 }) {
   const action = msg?.action;
   const requestId = msg?.requestId;
-  if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(requestId) || !enabled()) return;
+  const homeEnabled = () => Boolean(enabled() && config()?.homeLayout === 'studio');
+  if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(requestId) || !homeEnabled()) return;
   const origin = await captureBindingDocument(session, trustedSource, executionContextId, 'usage');
-  if (!origin || !origin.sameWorld() || !enabled()) return;
+  if (!origin || !origin.sameWorld() || !homeEnabled()) return;
   let reply;
   try {
     if (action === 'usageCacheLoad') {
@@ -1351,7 +1376,7 @@ async function handleUsageCacheBinding({
   } catch {
     reply = { requestId, action, ok: false };
   }
-  if (!origin.sameWorld() || !enabled()) return;
+  if (!origin.sameWorld() || !homeEnabled()) return;
   await origin.evaluate('window.__agClaudeStudio?.onUsageCacheResult?.(' + JSON.stringify(reply) + ')').catch(() => {});
 }
 
@@ -2771,6 +2796,7 @@ const WINDOWS_FILE_ACTION_MAIN_CS = [
   '    private static int Main() {',
   '      string uri = Environment.GetEnvironmentVariable("AGY_FILE_URI");',
   '      string mode = Environment.GetEnvironmentVariable("AGY_FILE_MODE");',
+  '      if (mode == "validate") return WindowsFileAction.ValidateCode(uri, "reveal");',
   '      return WindowsFileAction.Run(uri, mode) ? 0 : 1;',
   '    }',
   '  }',
@@ -2920,6 +2946,45 @@ function buildWindowsExplorerRevealCommand(rawInput, { fsApi = fs, env = process
   };
 }
 
+function validateWindowsLocalFileUriAsync(target, {
+  platform = process.platform,
+  childEnv = process.env,
+  spawnFn = spawn,
+  cacheDir,
+} = {}) {
+  if (platform !== 'win32') return Promise.resolve({ ok: true });
+  const prepared = prepareLocalFileAction({ mode: 'reveal', target, platform: 'win32', childEnv });
+  if (!prepared.ok) return Promise.resolve({ ok: false, reason: 'invalid-path' });
+  const env = { ...prepared.options.env, AGY_FILE_MODE: 'validate' };
+  const runCode = (bin, args, opts) => new Promise((resolve) => {
+    let child;
+    try { child = spawnFn(bin, args, opts); }
+    catch { resolve({ ok: false, reason: 'invalid-path' }); return; }
+    let settled = false;
+    const finish = (res) => { if (!settled) { settled = true; clearTimeout(timer); resolve(res); } };
+    const timer = setTimeout(() => { try { child.unref(); } catch {} finish({ ok: false, reason: 'invalid-path' }); }, 8000);
+    child.once('error', () => finish({ ok: false, reason: 'invalid-path' }));
+    child.once('exit', (code) => {
+      if (code === 0) finish({ ok: true });
+      else if (code === 2) finish({ ok: false, reason: 'not-found' });
+      else finish({ ok: false, reason: 'invalid-path' });
+    });
+  });
+  const psFallback = () => {
+    const command = 'try { Add-Type -LiteralPath $env:AGY_FILE_HELPER -ErrorAction Stop; exit [AgyClaudeStudio.WindowsFileAction]::ValidateCode($env:AGY_FILE_URI,\'reveal\') } catch {}; exit 1';
+    return runCode(prepared.bin, ['-NoProfile', '-NonInteractive', '-Command', command], {
+      windowsHide: true, stdio: 'ignore', env,
+    });
+  };
+  if (spawnFn !== spawn) return psFallback();
+  return ensureWindowsFileActionExeAsync(cacheDir).then((cachedExe) => {
+    if (cachedExe && fs.existsSync(cachedExe)) {
+      return runCode(cachedExe, [], { windowsHide: true, stdio: 'ignore', env });
+    }
+    return psFallback();
+  });
+}
+
 function openLocalFileActionAsync(options = {}) {
   const prepared = prepareLocalFileAction(options);
   if (!prepared.ok) return Promise.resolve(prepared);
@@ -2943,46 +3008,54 @@ function openLocalFileActionAsync(options = {}) {
     return launch(prepared.bin, prepared.args, prepared.options);
   }
 
-  // Fast, native Windows reveal via explorer.exe /select,"<path>" (no DWM flicker, no helper compile).
-  // Paths containing ',' fall through to the cached native SHOpenFolderAndSelectItems helper below.
+  // Fast, native Windows reveal via explorer.exe /select,"<path>" (no DWM flicker).
+  // Enforce the exact same native local-drive & ReparsePoint policy before spawning Explorer.
   if (prepared.mode === 'reveal') {
+    const validateFn = options.validateWindowsPath || ((uri, env) => validateWindowsLocalFileUriAsync(uri, {
+      platform: 'win32', childEnv: env, cacheDir: options.cacheDir,
+    }));
     const explorerCmd = buildWindowsExplorerRevealCommand(options.target, { fsApi: options.fsApi || fs });
     if (explorerCmd) {
-      return new Promise((resolve) => {
-        let child;
-        try {
-          child = spawnFn(explorerCmd.bin, explorerCmd.args, { ...explorerCmd.options, env: options.childEnv || process.env });
-        } catch {
-          resolve(null);
-          return;
+      return Promise.resolve(validateFn(options.target, options.childEnv || process.env)).then((winCheck) => {
+        if (!winCheck?.ok) {
+          return { ok: false, mode: 'reveal', reason: winCheck?.reason || 'invalid-path' };
         }
-        let settled = false;
-        const finish = (res) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          resolve(res);
-        };
-        const timer = setTimeout(() => {
-          try { child.unref(); } catch {}
-          finish({ ok: true, mode: 'reveal' });
-        }, 1500);
-        child.once('error', () => finish(null));
-        child.once('spawn', () => {
-          try { child.unref(); } catch {}
-          finish({ ok: true, mode: 'reveal' });
-        });
-      }).then((res) => {
-        if (res && res.ok) return res;
-        return ensureWindowsFileActionExeAsync(options.cacheDir).then((cachedExe) => {
-          if (cachedExe && fs.existsSync(cachedExe)) {
-            return launch(cachedExe, [], {
-              windowsHide: true,
-              stdio: 'ignore',
-              env: prepared.options.env,
-            });
+        return new Promise((resolve) => {
+          let child;
+          try {
+            child = spawnFn(explorerCmd.bin, explorerCmd.args, { ...explorerCmd.options, env: options.childEnv || process.env });
+          } catch {
+            resolve(null);
+            return;
           }
-          return launch(prepared.bin, prepared.args, prepared.options);
+          let settled = false;
+          const finish = (res) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(res);
+          };
+          const timer = setTimeout(() => {
+            try { child.unref(); } catch {}
+            finish({ ok: true, mode: 'reveal' });
+          }, 1500);
+          child.once('error', () => finish(null));
+          child.once('spawn', () => {
+            try { child.unref(); } catch {}
+            finish({ ok: true, mode: 'reveal' });
+          });
+        }).then((res) => {
+          if (res && res.ok) return res;
+          return ensureWindowsFileActionExeAsync(options.cacheDir).then((cachedExe) => {
+            if (cachedExe && fs.existsSync(cachedExe)) {
+              return launch(cachedExe, [], {
+                windowsHide: true,
+                stdio: 'ignore',
+                env: prepared.options.env,
+              });
+            }
+            return launch(prepared.bin, prepared.args, prepared.options);
+          });
         });
       });
     }
@@ -3081,6 +3154,7 @@ module.exports = {
   SAFE_OPEN_FILE_EXTS,
   resolveLocalFileUri,
   prepareLocalFileAction,
+  validateWindowsLocalFileUriAsync,
   buildWindowsExplorerRevealCommand,
   openLocalFileActionAsync,
   ensureWindowsFileActionExeAsync,

@@ -69,9 +69,9 @@ The **Main conversations only** push setting (`suppressChildNotifications` in `n
 | `compactPreset` | `'empty'` \| `'clean'` \| `'dev'` \| `'continue'` \| `'handoff'` \| `'custom'` | `'clean'` | `/compact` 默认预设指令（仅填入输入框，不自动发送） / Default `/compact` preset |
 | `compactCustomText` | `string` | `''` | `compactPreset` 为 `'custom'` 时填入的自定义指令文本 / Custom `/compact` prompt text |
 | `fileLinkContextMenu` | `boolean` | `true` | 对话本地文件链接右键菜单（打开 / 资源管理器定位 / 复制路径） / Chat file-link right-click menu |
-| `imageContextMenu` | `boolean` | `false` | 对话图片右键菜单 / Chat image context menu |
-| `pluginCardContextMenu` | `boolean` | `false` | 已识别的已安装插件卡片右键菜单 / Recognized installed plugin card menu |
-| `fileTreeContextMenu` | `boolean` | `false` | 已识别的右侧文件树右键菜单 / Recognized right-side file tree menu |
+| `imageContextMenu` | `boolean` | `true` | 对话图片右键菜单 / Chat image context menu |
+| `pluginCardContextMenu` | `boolean` | `true` | 已识别的已安装插件卡片右键菜单 / Recognized installed plugin card menu |
+| `fileTreeContextMenu` | `boolean` | `true` | 已识别的右侧文件树右键菜单 / Recognized right-side file tree menu |
 | `compactChatLayout` | `boolean` | `false` | 缩短对话消息间距，保留列表和代码排版 / Reduce chat spacing without changing lists or code |
 | `windowUnreadBadge` | `boolean` | `false` | 标题栏显示后台完成数，聚焦即清除 / Title count for chats completed in the background |
 | `quotaAutoRetry` | `boolean` | `true` | 配额耗尽自动重试（支持退避重试与 Claude 风格限额卡片） / Quota exhaustion auto-retry & unified card |
