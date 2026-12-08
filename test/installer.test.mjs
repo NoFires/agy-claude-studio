@@ -672,6 +672,22 @@ test(
       assert.equal(JSON.parse(fs.readFileSync(path.join(upstreamStylePluginDir, 'plugin.json'), 'utf8')).version, '5.0.1');
       assert.equal(fs.readFileSync(upstreamStyleMarker, 'utf8'), 'must-not-delete-upstream-plugin');
 
+      // Also reject a parent directory (e.g. ~/.gemini/config/plugins) that contains the upstream plugin
+      const pluginsParentDir = path.dirname(upstreamStylePluginDir);
+      const outRejectParentUninstall = path.join(workDir, 'reject-parent-uninstall.json');
+      await assert.rejects(
+        () => runExe(
+          installerExe,
+          ['--uninstall', '--silent', '--install-dir', pluginsParentDir, '--cdp-port', '1', '--out', outRejectParentUninstall],
+          15000,
+          testEnv
+        ),
+        /exited with code 1/
+      );
+      assert.equal(JSON.parse(fs.readFileSync(outRejectParentUninstall, 'utf8')).ok, false);
+      assert.equal(fs.existsSync(pluginDir), true, 'Studio plugin dir untouched when parent uninstall rejected');
+      assert.equal(fs.readFileSync(upstreamStyleMarker, 'utf8'), 'must-not-delete-upstream-plugin', 'Upstream plugin untouched when parent uninstall rejected');
+
       // 4) --uninstall from copied uninstaller restores CDP pages, disables host plugin, removes pluginDir & shortcuts, preserves plugin_data!
       const port = await mockCdp.start();
       await runExe(
@@ -725,10 +741,10 @@ test(
         'Absent upstream plugin directory must not cause silent config flip'
       );
 
-      // 6) Uninstalling disabled Studio while upstream agy-claude-style is active skips live CDP teardown
+      // 6) Uninstalling Studio while upstream agy-claude-style is enabled (even if both are enabled) skips live CDP teardown
       fs.renameSync(upstreamBackupDir, upstreamStylePluginDir);
       const upstreamActiveCfg = JSON.parse(fs.readFileSync(hostConfigPath, 'utf8'));
-      upstreamActiveCfg.plugins['agy-claude-studio'] = { enabled: false };
+      upstreamActiveCfg.plugins['agy-claude-studio'] = { enabled: true };
       upstreamActiveCfg.plugins['agy-claude-style'] = { enabled: true };
       fs.writeFileSync(hostConfigPath, JSON.stringify(upstreamActiveCfg, null, 2), 'utf8');
 
@@ -741,9 +757,10 @@ test(
       );
       const resUpstreamActive = JSON.parse(fs.readFileSync(outUpstreamActiveUninstall, 'utf8'));
       assert.equal(resUpstreamActive.ok, true);
-      assert.deepEqual(resUpstreamActive.injectedPages, [], 'Skip live CDP teardown when upstream plugin is active and Studio is disabled');
+      assert.deepEqual(resUpstreamActive.injectedPages, [], 'Skip live CDP teardown when upstream plugin is enabled');
       assert.equal(fs.existsSync(pluginDir), false);
       assert.equal(fs.readFileSync(upstreamStyleMarker, 'utf8'), 'must-not-delete-upstream-plugin');
+      assert.equal(JSON.parse(fs.readFileSync(hostConfigPath, 'utf8')).plugins['agy-claude-studio'].enabled, false);
       assert.equal(JSON.parse(fs.readFileSync(hostConfigPath, 'utf8')).plugins['agy-claude-style'].enabled, true);
     } finally {
       try { await mockCdp.close(); } catch {}

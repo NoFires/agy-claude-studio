@@ -299,7 +299,9 @@ namespace AgyClaudeStudio.Installer
         {
             if (string.IsNullOrEmpty(targetDir)) return false;
             string upstreamDir = GetLegacyStylePluginDir();
-            if (PathsEqual(targetDir, upstreamDir) || IsExecutableInsideDir(targetDir, upstreamDir))
+            if (PathsEqual(targetDir, upstreamDir) ||
+                IsExecutableInsideDir(targetDir, upstreamDir) ||
+                IsExecutableInsideDir(upstreamDir, targetDir))
             {
                 return true;
             }
@@ -1385,8 +1387,7 @@ namespace AgyClaudeStudio.Installer
             }
 
             bool skipCdpTeardownForUpstream = Directory.Exists(GetLegacyStylePluginDir()) &&
-                IsHostPluginEnabled("agy-claude-style") &&
-                !IsHostPluginEnabled("agy-claude-studio");
+                IsHostPluginEnabled("agy-claude-style");
             int? port = CdpHelper.ReadPort(opts.CdpPort);
             result.CdpPort = port;
             string removeExpr = null;
