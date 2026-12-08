@@ -43,7 +43,8 @@ namespace AgyClaudeStudio.Installer
     {
         public bool HasLegacyStyleStandalone;
         public bool HasLegacyStudioStandalone;
-        public bool HasLegacyStylePlugin;
+        public bool HasEnabledUpstreamStylePlugin;
+        public string UpstreamStylePluginDir;
         public List<string> Items = new List<string>();
     }
 
@@ -266,6 +267,34 @@ namespace AgyClaudeStudio.Installer
             }
         }
 
+        public static bool IsHostPluginEnabled(string pluginId)
+        {
+            if (string.IsNullOrEmpty(pluginId)) return false;
+            string cfgPath = GetHostConfigPath();
+            if (!File.Exists(cfgPath)) return false;
+            try
+            {
+                string raw = File.ReadAllText(cfgPath, Encoding.UTF8);
+                if (string.IsNullOrWhiteSpace(raw)) return false;
+                Dictionary<string, object> root = MiniJson.ParseObject(raw);
+                if (root == null || !root.ContainsKey("plugins") || !(root["plugins"] is Dictionary<string, object>))
+                {
+                    return false;
+                }
+                Dictionary<string, object> plugins = (Dictionary<string, object>)root["plugins"];
+                if (!plugins.ContainsKey(pluginId) || !(plugins[pluginId] is Dictionary<string, object>))
+                {
+                    return false;
+                }
+                Dictionary<string, object> entry = (Dictionary<string, object>)plugins[pluginId];
+                return entry.ContainsKey("enabled") && entry["enabled"] is bool && (bool)entry["enabled"];
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public static LegacyDetectSummary DetectLegacyInstalls(string targetInstallDir)
         {
             LegacyDetectSummary summary = new LegacyDetectSummary();
@@ -281,11 +310,15 @@ namespace AgyClaudeStudio.Installer
                 summary.HasLegacyStudioStandalone = true;
                 summary.Items.Add("v2.2.0/v2.2.1 独立安装 (" + studioStandalone + ")");
             }
+            // Note: ~/.gemini/config/plugins/agy-claude-style belongs to the independent upstream
+            // plugin (0DNANCY/agy-claude-style), never to a released version of Claude Studio.
+            // Never report it as a legacy install or delete its directory; only note if it is
+            // currently enabled in host config so we can transparently pause it to avoid conflicts.
             string stylePlugin = GetLegacyStylePluginDir();
-            if (Directory.Exists(stylePlugin) && !PathsEqual(stylePlugin, targetInstallDir))
+            if (Directory.Exists(stylePlugin) && !PathsEqual(stylePlugin, targetInstallDir) && IsHostPluginEnabled("agy-claude-style"))
             {
-                summary.HasLegacyStylePlugin = true;
-                summary.Items.Add("旧版 agy-claude-style 插件 (" + stylePlugin + ")");
+                summary.HasEnabledUpstreamStylePlugin = true;
+                summary.UpstreamStylePluginDir = stylePlugin;
             }
             return summary;
         }
@@ -705,22 +738,9 @@ namespace AgyClaudeStudio.Installer
                 }
             }
 
-            // 3. Clean legacy native plugin (~/.gemini/config/plugins/agy-claude-style)
-            string stylePlugin = GetLegacyStylePluginDir();
-            if (Directory.Exists(stylePlugin) && !PathsEqual(stylePlugin, targetInstallDir))
-            {
-                StopProcessesInDirectory(stylePlugin, log);
-                try
-                {
-                    Directory.Delete(stylePlugin, true);
-                    result.CleanedLegacyItems.Add("legacy-plugin:agy-claude-style");
-                    if (log != null) log("已移除旧版 agy-claude-style 插件目录（plugin_data 数据已保留）");
-                }
-                catch (Exception ex)
-                {
-                    if (log != null) log("[!] 清理旧版插件目录受限: " + ex.Message);
-                }
-            }
+            // 3. Preserve ~/.gemini/config/plugins/agy-claude-style intact: it is the independent
+            // upstream plugin (0DNANCY/agy-claude-style). Never stop its processes or delete its
+            // directory; SetHostPluginEnabled only pauses it in host config if currently enabled.
 
             // 4. Clean legacy Startup shortcuts (never touch unrelated user items)
             string startupDir = GetStartupDir();
@@ -827,10 +847,15 @@ namespace AgyClaudeStudio.Installer
                 }
                 studioEntry["enabled"] = enabled;
 
+                bool pausedUpstreamStyle = false;
                 if (disableLegacyStyle && plugins.ContainsKey("agy-claude-style") && plugins["agy-claude-style"] is Dictionary<string, object>)
                 {
                     Dictionary<string, object> legacyEntry = (Dictionary<string, object>)plugins["agy-claude-style"];
-                    legacyEntry["enabled"] = false;
+                    if (legacyEntry.ContainsKey("enabled") && legacyEntry["enabled"] is bool && (bool)legacyEntry["enabled"])
+                    {
+                        legacyEntry["enabled"] = false;
+                        pausedUpstreamStyle = true;
+                    }
                 }
 
                 string parent = Path.GetDirectoryName(cfgPath);
@@ -860,6 +885,10 @@ namespace AgyClaudeStudio.Installer
                     log(enabled
                         ? "已在 Antigravity 宿主配置中启用原生插件 (plugins.agy-claude-studio.enabled = true)"
                         : "已在 Antigravity 宿主配置中禁用原生插件 (plugins.agy-claude-studio.enabled = false)");
+                    if (pausedUpstreamStyle)
+                    {
+                        log("已暂停宿主配置中的 agy-claude-style 插件以避免样式注入冲突（原插件目录与个人数据完整保留）");
+                    }
                 }
                 return true;
             }
@@ -1118,10 +1147,10 @@ namespace AgyClaudeStudio.Installer
             report(22, "正在检查并保护 / 迁移用户配置 (plugin_data)...");
             PreserveOrMigrateUserConfig(installDir, result, (m) => report(26, m));
 
-            // Safeguard 1B: Targeted uninstall & cleanup of legacy 2.1.0 / 2.2.0 / 2.2.1 standalone & old plugin installs.
+            // Safeguard 1B: Targeted uninstall & cleanup of legacy 2.1.0 / 2.2.0 / 2.2.1 standalone installs.
             if (!opts.NoKillLegacy)
             {
-                report(32, "正在排查并清理旧版 2.1.0 / 2.2.0 / 2.2.1 独立守护与遗留插件...");
+                report(32, "正在排查并清理旧版 2.1.0 / 2.2.0 / 2.2.1 独立守护安装...");
                 CleanupLegacyInstallations(installDir, result, (m) => report(38, m));
             }
             else
@@ -1926,7 +1955,16 @@ namespace AgyClaudeStudio.Installer
                     Color.FromArgb(254, 246, 232),
                     Color.FromArgb(244, 215, 166),
                     Color.FromArgb(154, 83, 17),
-                    "检测到 " + legacy.Items.Count + " 处旧版遗留安装，点击安装后将自动卸载并迁移配置"
+                    "检测到 " + legacy.Items.Count + " 处旧版独立守护遗留，点击安装后将自动清理并迁移配置"
+                );
+            }
+            else if (legacy.HasEnabledUpstreamStylePlugin)
+            {
+                SetLegacyBannerStyle(
+                    Color.FromArgb(240, 246, 254),
+                    Color.FromArgb(196, 219, 246),
+                    Color.FromArgb(30, 86, 150),
+                    "检测到 AGY Claude Style 已启用 · 安装时仅暂停启用避免冲突，不删除插件文件"
                 );
             }
             else
@@ -2104,6 +2142,10 @@ namespace AgyClaudeStudio.Installer
                 {
                     AppendLog("[!] 检测到旧版遗留: " + legacy.Items[i]);
                 }
+            }
+            if (legacy.HasEnabledUpstreamStylePlugin)
+            {
+                AppendLog("[i] 检测到已启用的并行插件 AGY Claude Style (" + legacy.UpstreamStylePluginDir + ")；安装时仅在宿主配置中暂停启用以避免冲突，完整保留插件目录与数据");
             }
 
             Shown += async (s, e) => await StartInitialActionAsync();
@@ -2407,6 +2449,7 @@ namespace AgyClaudeStudio.Installer
                 st["antigravityRunning"] = ag.IsRunning;
                 st["cdpPort"] = port.HasValue ? (object)port.Value : null;
                 st["legacyInstalls"] = legacy.Items;
+                st["upstreamStylePluginEnabled"] = legacy.HasEnabledUpstreamStylePlugin;
                 string json = MiniJson.Stringify(st, true);
                 if (!string.IsNullOrEmpty(opts.OutFile)) File.WriteAllText(opts.OutFile, json, new UTF8Encoding(false));
                 else Console.WriteLine(json);
