@@ -912,30 +912,9 @@
       return cleaned;
     }
 
-    // Manual collection is stricter than translation: no nested control
-    // exceptions inside protected roots, no probing text from ancestor DOM.
     function excluded(el, selector) {
       try { return typeof el?.closest !== 'function' || Boolean(el.closest(selector)); }
-      catch { return true; } // Invalid dynamic selector? Never expose a label.
-    }
-    function isCollectionExcluded(el) {
-      return excluded(el, [optOutSel, HARD, contentSel, namesSel].join(','));
-    }
-
-    function hasSourceTranslation(text) {
-      if (!bundle || typeof text !== 'string' || !text) return true;
-      if (lookupRaw(text) != null || fragmentSet.has(text) ||
-          sentenceMap.get(sentenceBucket(text))?.has(text)) return true;
-      for (const { re } of zone2Index.candidates(text)) {
-        // Conservative: suppress even a conditional match. Keep a stateful
-        // pack regex exactly as it was before this read-only scan.
-        const before = re.lastIndex;
-        let matched;
-        try { re.lastIndex = 0; matched = re.test(text); }
-        finally { re.lastIndex = before; }
-        if (matched) return true;
-      }
-      return false;
+      catch { return true; }
     }
 
     function destroy() {
@@ -948,10 +927,7 @@
         return activeLang;
       },
       get translationDepth() { return activeDepth; },
-      get collectionReady() { return Boolean(bundle); },
-      isCollectionExcluded,
       isTranslationOptOut: el => excluded(el, optOutSel),
-      hasSourceTranslation,
       setLanguage,
       setExtraOptOut,
       revertNode,

@@ -1621,34 +1621,45 @@ test('local translation depth switch reverts intact labels/attributes, leaves pr
     assert.equal(button.textContent, 'New content from host');
     assert.equal(action.textContent, 'Delete Skill');
     assert.equal(action.getAttribute('aria-label'), 'Open Plugin');
-    assert.equal(tr.collectionReady, false);
     tr.destroy();
   } finally { globalThis.NodeFilter = old; globalThis.fetch = fetchBefore; }
 });
 
-test('collector-facing lookup excludes nested controls in protected roots and fails closed without a pack', () => {
-  const { doc, body, makeEl, NodeFilter } = createMiniDom();
-  const old = globalThis.NodeFilter;
-  globalThis.NodeFilter = NodeFilter;
-  try {
-    const custom = makeEl('div', { className: 'private-plugin' });
-    const ctl = makeEl('button', { text: 'Synthetic Label' });
-    custom.append(ctl);
-    body.append(custom);
-    const tr = i18nCore.createDomTranslator(i18nLocales.resolveLocaleBundle);
-    assert.equal(tr.hasSourceTranslation('Synthetic Label'), true);
-    tr.setLanguage('zh-CN', doc);
-    assert.equal(tr.collectionReady, true);
-    assert.equal(tr.isCollectionExcluded(ctl), false);
-    assert.equal(tr.hasSourceTranslation('Synthetic Label'), false);
-    assert.equal(tr.hasSourceTranslation('Branch'), true);
-    assert.equal(tr.hasSourceTranslation('2 files changed'), true);
-    assert.equal(tr.hasSourceTranslation('to have the agent generate a plan.'), true);
-    tr.setExtraOptOut(['.private-plugin'], doc);
-    assert.equal(tr.isCollectionExcluded(ctl), true);
-    assert.equal(tr.isCollectionExcluded({ closest() { throw Error(); } }), true);
-    tr.destroy();
-  } finally { globalThis.NodeFilter = old; }
+test('all five language controls expose both local translation depths via buildDepthControl', async () => {
+  const vm = await import('node:vm');
+  const readUi = name => fs.readFileSync(new URL('../sidecars/studio/ui/scripts/' + name, import.meta.url), 'utf8');
+  const texts = vm.runInNewContext(readUi('localization.js') + '\nTEXTS');
+  for (const lang of ['en', 'ja', 'zh-CN', 'zh-TW', 'yue']) {
+    const saved = [];
+    const document = {
+      createElement(tag) {
+        return {
+          tag, children: [], attrs: {}, listeners: {},
+          append(...nodes) { this.children.push(...nodes); },
+          appendChild(n) { this.children.push(n); return n; },
+          setAttribute(k, v) { this.attrs[k] = v; },
+          addEventListener(type, fn) { this.listeners[type] = fn; },
+          async fire(type) { await this.listeners[type]?.({ isTrusted: true }); },
+        };
+      },
+    };
+    const { buildDepthControl } = vm.runInNewContext(
+      readUi('translation.js').split('    function getAiTrModelNote')[0] + '\n({ buildDepthControl })',
+      { document, saveOne(k, v) { saved.push([k, v]); } }
+    );
+    const text = texts[lang];
+    const [label, , opts] = text.items.translationDepth;
+    const el = buildDepthControl(opts, 'full', label);
+    const [keep, full] = el.children;
+    assert.equal(el.attrs['aria-label'], label);
+    assert.equal(keep.attrs['aria-pressed'], 'false');
+    assert.equal(full.attrs['aria-pressed'], 'true');
+    assert.ok(keep.textContent && full.textContent);
+    await full.fire('click');
+    assert.deepEqual(saved, []);
+    await keep.fire('click');
+    assert.deepEqual(saved, [['translationDepth', 'keep-terms']]);
+  }
 });
 
 test('inserted i18n leaves skip descendant walks, layout and equivalent writes; host edits still translate and revert', () => {
