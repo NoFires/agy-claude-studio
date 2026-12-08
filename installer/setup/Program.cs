@@ -1496,9 +1496,18 @@ namespace AgyClaudeStudio.Installer
 
             result.Ok = true;
             result.Headline = "已卸载 Claude Studio 原生插件";
-            result.Detail = result.InjectedPages.Count > 0
-                ? string.Format("已移除插件、快捷方式并立即还原了 {0} 个窗口；个人配置保留在 plugin_data 目录中。", result.InjectedPages.Count)
-                : "已移除原生插件、快捷方式与卸载入口；个人配置与推送密钥已保留在 plugin_data 目录中。";
+            if (skipCdpTeardownForUpstream)
+            {
+                result.Detail = "已移除 Claude Studio 插件、快捷方式与卸载入口（个人配置已保留）；因检测到 AGY Claude Style 已启用，已跳过实时页面清理，重启 Antigravity 后即完全生效。";
+            }
+            else if (result.InjectedPages.Count > 0)
+            {
+                result.Detail = string.Format("已移除插件、快捷方式并立即还原了 {0} 个窗口；个人配置保留在 plugin_data 目录中。", result.InjectedPages.Count);
+            }
+            else
+            {
+                result.Detail = "已移除原生插件、快捷方式与卸载入口；个人配置与推送密钥已保留在 plugin_data 目录中。";
+            }
             report(100, result.Headline);
             return result;
         }
