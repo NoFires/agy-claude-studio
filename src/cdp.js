@@ -1206,7 +1206,11 @@ function mergeAndSaveUsageCacheSync(patch, filePath = USAGE_CACHE_FILE) {
       if (!Object.hasOwn(merged, id) && Object.hasOwn(tombstones, id) && Number(clean.lastModifiedSec || 0) <= Number(tombstones[id] || 0)) {
         continue;
       }
-      if (Object.hasOwn(merged, id) && !isIncomingUsageFresh(merged[id], clean)) continue;
+      const existing = Object.hasOwn(merged, id) ? merged[id] : null;
+      if (existing && !isIncomingUsageFresh(existing, clean)) continue;
+      if (existing && (existing.cloud === true || (typeof existing.homeVersion === 'string' && existing.homeVersion.endsWith('|true')))) {
+        clean.cloud = true;
+      }
       delete tombstones[id];
       merged[id] = clean;
       upsertSet.add(id);

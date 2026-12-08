@@ -2380,12 +2380,18 @@ test('nonempty partial Home summary preserves active local (incomplete scan) and
   });
   rt = h.runtime;
   // Intentionally leave cloudOnlyCascadeIds empty to verify cold-restart cloud detection via persisted rec.cloud.
-  // Also verify sanitizeUsageCacheRecord preserves cloud=true across disk roundtrips.
+  // Also verify sanitizeUsageCacheRecord and disk upsert preserve cloud=true even when an unhydrated window upserts without cloud metadata.
   const tmpCloudDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cs-cloud-cache-'));
   try {
     const tmpCloudFile = path.join(tmpCloudDir, 'usage-cache.json');
     await cdp.mergeAndSaveUsageCache({ upsert: { [activeCloudId]: disk[activeCloudId] } }, tmpCloudFile);
     assert.equal(cdp.readUsageCache(tmpCloudFile)[activeCloudId]?.cloud, true, 'disk cache must preserve cloud=true');
+    await cdp.mergeAndSaveUsageCache({
+      upsert: { [activeCloudId]: { ...baseRec, cascadeId: activeCloudId, lastModifiedSec: 1796600050, calls: 15 } },
+    }, tmpCloudFile);
+    const mergedCloud = cdp.readUsageCache(tmpCloudFile)[activeCloudId];
+    assert.equal(mergedCloud?.calls, 15);
+    assert.equal(mergedCloud?.cloud, true, 'disk upsert without cloud metadata must preserve existing cloud=true');
   } finally {
     fs.rmSync(tmpCloudDir, { recursive: true, force: true });
   }
@@ -2399,12 +2405,21 @@ test('nonempty partial Home summary preserves active local (incomplete scan) and
   assert.equal(h.runtime.usageRecords.get(activeLocalId).deleted, undefined, 'local record stays active while local inventory is incomplete');
   assert.equal(h.runtime.usageRecords.get(activeCloudId).deleted, undefined, 'cloud record stays active under partial summary');
 
-  // 2. Even after a complete local directory scan finishes: absent cloud record must STILL stay active
+  // 2. Refresh cloud record via recordActiveUsage WITHOUT cloud metadata, then run complete local scan + partial summary
+  h.runtime.recordActiveUsage(
+    activeCloudId,
+    { ...baseRec, cascadeId: activeCloudId, lastModifiedSec: 1796600060, calls: 16 },
+    { stepCount: 24, lastModifiedTime: { seconds: 1796600060 } }
+  );
+  assert.equal(h.runtime.usageRecords.get(activeCloudId)?.cloud, true, 'renderer usage update without cloud metadata must carry forward cloud=true');
+  assert.ok(h.runtime.usageRecords.get(activeCloudId)?.homeVersion?.endsWith('|true'));
+
+  // 3. Even after a complete local directory scan finishes: absent cloud record must STILL stay active
   await h.runtime.refreshLocalConversationFiles(true);
   await h.runtime.refreshUsageRollup(true);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(h.runtime.usageRecords.get(activeLocalId).deleted, undefined, 'local record present on disk stays active');
-  assert.equal(h.runtime.usageRecords.get(activeCloudId).deleted, undefined, 'cloud record stays active even with complete local inventory');
+  assert.equal(h.runtime.usageRecords.get(activeCloudId).deleted, undefined, 'cloud record stays active after refresh without cloud metadata + complete local inventory');
   const emittedDelete = savedDeltas.some((d) =>
     d.deletedFlags && (Object.hasOwn(d.deletedFlags, activeLocalId) || Object.hasOwn(d.deletedFlags, activeCloudId))
   );

@@ -1292,8 +1292,11 @@
   function recordUsage(id, rec, sum) {
     const previous = usageRecords.get(id);
     if (!rec || (!hasHistoricalUsage(rec) && hasHistoricalUsage(previous))) return false;
+    if (isCloudUsage(id, previous) || isCloudUsage(id, sum) || rec.cloud === true) {
+      rec.cloud = true;
+      cloudOnlyCascadeIds.add(id);
+    }
     if (sum) rec.homeVersion = homeUsageVersion(id, sum);
-    if (isCloudUsage(id, sum) || rec.cloud === true) rec.cloud = true;
     if (sum?.orphanLocal) rec.orphanLocal = true;
     deferredUsage.delete(id);
     if (manualFailedUsage.delete(id)) manualFailedRevision++;
