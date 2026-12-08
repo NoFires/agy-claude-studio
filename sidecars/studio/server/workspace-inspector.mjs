@@ -837,6 +837,9 @@ async function performEnvironmentActionApi(
     if (spawnFn === spawn && typeof cdp.openLocalFileActionAsync === 'function') {
       const res = await cdp.openLocalFileActionAsync({ mode: 'reveal', target: targetUri, platform });
       if (res?.ok) return res;
+      if (res?.reason === 'invalid-path' || res?.reason === 'not-found' || res?.reason === 'blocked-extension') {
+        return { ok: false, error: res.reason.replace(/-/g, '_') };
+      }
     }
     const launcher = win ? 'explorer.exe' : platform === 'darwin' ? '/usr/bin/open' : 'xdg-open';
     const args = win ? [canonical] : platform === 'darwin' ? ['-R', canonical] : [canonical];

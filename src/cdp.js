@@ -3009,17 +3009,17 @@ function openLocalFileActionAsync(options = {}) {
   }
 
   // Fast, native Windows reveal via explorer.exe /select,"<path>" (no DWM flicker).
-  // Enforce the exact same native local-drive & ReparsePoint policy before spawning Explorer.
+  // Enforce the native local-drive & ReparsePoint policy BEFORE any filesystem walk or Explorer spawn.
   if (prepared.mode === 'reveal') {
     const validateFn = options.validateWindowsPath || ((uri, env) => validateWindowsLocalFileUriAsync(uri, {
       platform: 'win32', childEnv: env, cacheDir: options.cacheDir,
     }));
-    const explorerCmd = buildWindowsExplorerRevealCommand(options.target, { fsApi: options.fsApi || fs });
-    if (explorerCmd) {
-      return Promise.resolve(validateFn(options.target, options.childEnv || process.env)).then((winCheck) => {
-        if (!winCheck?.ok) {
-          return { ok: false, mode: 'reveal', reason: winCheck?.reason || 'invalid-path' };
-        }
+    return Promise.resolve(validateFn(options.target, options.childEnv || process.env)).then((winCheck) => {
+      if (!winCheck?.ok) {
+        return { ok: false, mode: 'reveal', reason: winCheck?.reason || 'invalid-path' };
+      }
+      const explorerCmd = buildWindowsExplorerRevealCommand(options.target, { fsApi: options.fsApi || fs });
+      if (explorerCmd) {
         return new Promise((resolve) => {
           let child;
           try {
@@ -3057,8 +3057,18 @@ function openLocalFileActionAsync(options = {}) {
             return launch(prepared.bin, prepared.args, prepared.options);
           });
         });
+      }
+      return ensureWindowsFileActionExeAsync(options.cacheDir).then((cachedExe) => {
+        if (cachedExe && fs.existsSync(cachedExe)) {
+          return launch(cachedExe, [], {
+            windowsHide: true,
+            stdio: 'ignore',
+            env: prepared.options.env,
+          });
+        }
+        return launch(prepared.bin, prepared.args, prepared.options);
       });
-    }
+    });
   }
 
   return ensureWindowsFileActionExeAsync(options.cacheDir).then((cachedExe) => {

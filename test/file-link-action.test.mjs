@@ -414,18 +414,20 @@ test('right tree resolves only local row data under open aux tree; no guess, get
   f.context.location = prevLoc;
 });
 
-test('Windows Explorer reveal fast path enforces native local-drive/ReparsePoint check before spawning Explorer', async () => {
+test('Windows Explorer reveal fast path enforces native local-drive/ReparsePoint check before any lstat probe or Explorer spawn', async () => {
   if (process.platform !== 'win32') return;
-  const okFs = { lstatSync: () => ({ isSymbolicLink: () => false }) };
+  let lstatCalls = 0;
+  const spyFs = { lstatSync: () => { lstatCalls++; return { isSymbolicLink: () => false }; } };
   let validated = 0;
   const res = await cdp.openLocalFileActionAsync({
     mode: 'reveal',
     target: 'file:///Z:/mapped/secret.md',
     platform: 'win32',
-    fsApi: okFs,
+    fsApi: spyFs,
     validateWindowsPath: async () => { validated++; return { ok: false, reason: 'invalid-path' }; },
   });
   assert.equal(validated, 1);
+  assert.equal(lstatCalls, 0, 'rejected drive must not perform any lstatSync traversal');
   assert.equal(res.ok, false);
   assert.equal(res.reason, 'invalid-path');
 });

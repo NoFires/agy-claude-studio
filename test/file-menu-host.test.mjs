@@ -354,3 +354,15 @@ test('Windows native local-drive and ReparsePoint validation gates every file-me
   assert.equal(validateCalls, 5);
   assert.equal(toolChecks, 0, 'tool discovery must not run after Windows drive/reparse rejection');
 });
+
+test('workspace reveal propagates native policy rejection without falling back to explorer.exe', async t => {
+  const f = fixture(t);
+  const { performEnvironmentActionApi } = await import('../sidecars/studio/server/workspace-inspector.mjs');
+  t.mock.method(cdp, 'openLocalFileActionAsync', async () => ({ ok: false, mode: 'reveal', reason: 'invalid-path' }));
+  const res = await performEnvironmentActionApi(
+    { action: 'reveal', path: f.root },
+    { platform: 'win32', allowedDirs: [f.root] }
+  );
+  assert.equal(res.ok, false);
+  assert.equal(res.error, 'invalid_path');
+});

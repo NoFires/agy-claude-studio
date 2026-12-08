@@ -1583,7 +1583,12 @@
     const visit = homeVisitEpoch;
     const now = Date.now();
     if (!force && usageHasData && now - lastUsageFetchAt < 15000) return;
-    const entries = Object.entries(homeSummaries(h.store.getState())).filter(([, s]) => !!s);
+    const state = h.store.getState();
+    const primarySummaries = state?.trajectorySummaries?.summaries;
+    const hasPrimarySummaries = Boolean(
+      primarySummaries && typeof primarySummaries === 'object' && !Array.isArray(primarySummaries) && Object.keys(primarySummaries).length > 0
+    );
+    const entries = Object.entries(homeSummaries(state)).filter(([, s]) => !!s);
     if (entries.length === 0 && localConversationFiles.size === 0) {
       usageHasData = true;
       renderHomePanel();
@@ -1616,6 +1621,7 @@
         manualFailedRevision++;
       }
     }
+    const hasCompleteLocalInventory = !hasUsageBridge() || (localFilesLoaded && localFilesComplete);
     let deletedStateMutated = false;
     for (const [id, rec] of Array.from(usageRecords.entries())) {
       if (presentIds.has(id)) {
@@ -1633,11 +1639,13 @@
         }
         continue;
       }
+      const isCloudRec = isCloudUsage(id, rec);
+      // Never mark a record deleted from a partial or incomplete inventory:
+      // - local records require a complete local conversations/ directory scan when the bridge is active
+      // - non-orphan records require the full primary trajectorySummaries map (not a single-chat fallback)
+      if (!isCloudRec && !hasCompleteLocalInventory) continue;
+      if (!rec?.orphanLocal && !hasPrimarySummaries) continue;
       if (hasHistoricalUsage(rec)) {
-        // Gate deletion until the corresponding source list is populated so incomplete/empty
-        // Redux summaries or racing local scans never falsely mark live records deleted.
-        if (rec?.orphanLocal && hasUsageBridge() && (!localFilesLoaded || !localFilesComplete)) continue;
-        if (!rec?.orphanLocal && entries.length === 0) continue;
         // The conversation was deleted in the host, but its past token usage stays in the rollup.
         if (rec && !rec.deleted) {
           rec.deleted = true;
@@ -1652,7 +1660,6 @@
           deletedStateMutated = true;
         }
       } else {
-        if (!rec?.orphanLocal && entries.length === 0) continue;
         usageRecords.delete(id);
         dirtyUsageIds.delete(id);
         deletedFlagMutations.delete(id);

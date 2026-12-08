@@ -2332,6 +2332,50 @@ test('disabling homeLayout stops renderer usage-cache loads, inspector writes, a
   assert.equal(storage.size, 0, 'homeLayout=off must not write localStorage usage rollup');
 });
 
+test('nonempty partial Home summary without complete local inventory cannot mark active record deleted or prune it at 2000-deleted cap', async () => {
+  const activeId = '11111111-1111-4111-8111-111111111111';
+  const unrelatedId = '22222222-2222-4222-8222-222222222222';
+  const activeRec = {
+    cascadeId: activeId,
+    stepCount: 20,
+    summaryStepCount: 20,
+    lastModifiedSec: 1796600000,
+    subagent: false,
+    calls: 12,
+    days: { '2026-12-07': { calls: 12, input: 100, output: 50, cacheRead: 0, cacheWrite: 0, total: 150, hours: Array(24).fill(0), models: {} } },
+  };
+  const disk = { [activeId]: activeRec };
+  for (let i = 0; i < 2000; i += 1) {
+    const cid = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+    disk[cid] = { ...activeRec, cascadeId: cid, lastModifiedSec: 1796600100 + i, deleted: true };
+  }
+  const savedDeltas = [];
+  let rt = null;
+  const h = rendererHarness({
+    svc: {},
+    summaries: { [unrelatedId]: { stepCount: 1, lastModifiedTime: { seconds: 1796600500 } } },
+    usage: usageCore,
+    cfg: { homeLayout: 'studio', binding: '__agCsPartialCheck' },
+    win: {
+      __agCsPartialCheck: (raw) => {
+        const msg = JSON.parse(raw);
+        if (msg.action === 'usageCacheLoad') {
+          queueMicrotask(() => rt?.onUsageCacheResult({ requestId: msg.requestId, action: 'load', ok: true, records: disk }));
+        } else if (msg.action === 'usageCacheSave') {
+          savedDeltas.push(msg);
+          queueMicrotask(() => rt?.onUsageCacheResult({ requestId: msg.requestId, action: 'save', ok: true, count: Object.keys(disk).length }));
+        }
+      },
+    },
+  });
+  rt = h.runtime;
+  await h.runtime.refreshUsageRollup(true);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(h.runtime.usageRecords.get(activeId)?.deleted, undefined, 'active record must stay active while local inventory is incomplete');
+  const emittedDelete = savedDeltas.some((d) => d.deletedFlags && Object.hasOwn(d.deletedFlags, activeId));
+  assert.equal(emittedDelete, false, 'partial summary must not emit deletedFlags for active record');
+});
+
 test('renderer hydrates from persistent usage-cache.json across port changes and syncs orphan/large db via light metadata RPC', async () => {
   const orphanId = '30ce55a6-03ff-42be-9dde-6fc1c92bd78a';
   const persistedId = '05da112f-21dc-4106-93a9-9972d604825c';
