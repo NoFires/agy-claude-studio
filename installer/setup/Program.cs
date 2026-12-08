@@ -295,6 +295,33 @@ namespace AgyClaudeStudio.Installer
             }
         }
 
+        public static bool IsUpstreamStylePluginTarget(string targetDir)
+        {
+            if (string.IsNullOrEmpty(targetDir)) return false;
+            string upstreamDir = GetLegacyStylePluginDir();
+            if (PathsEqual(targetDir, upstreamDir) || IsExecutableInsideDir(targetDir, upstreamDir))
+            {
+                return true;
+            }
+            try
+            {
+                string pj = Path.Combine(targetDir, "plugin.json");
+                if (File.Exists(pj))
+                {
+                    Dictionary<string, object> parsed = MiniJson.ParseObject(File.ReadAllText(pj, Encoding.UTF8));
+                    if (parsed != null && parsed.ContainsKey("name") && parsed["name"] is string)
+                    {
+                        if (string.Equals(((string)parsed["name"]).Trim(), "agy-claude-style", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
         public static LegacyDetectSummary DetectLegacyInstalls(string targetInstallDir)
         {
             LegacyDetectSummary summary = new LegacyDetectSummary();
@@ -315,7 +342,7 @@ namespace AgyClaudeStudio.Installer
             // Never report it as a legacy install or delete its directory; only note if it is
             // currently enabled in host config so we can transparently pause it to avoid conflicts.
             string stylePlugin = GetLegacyStylePluginDir();
-            if (Directory.Exists(stylePlugin) && !PathsEqual(stylePlugin, targetInstallDir) && IsHostPluginEnabled("agy-claude-style"))
+            if (Directory.Exists(stylePlugin) && IsHostPluginEnabled("agy-claude-style"))
             {
                 summary.HasEnabledUpstreamStylePlugin = true;
                 summary.UpstreamStylePluginDir = stylePlugin;
@@ -848,7 +875,10 @@ namespace AgyClaudeStudio.Installer
                 studioEntry["enabled"] = enabled;
 
                 bool pausedUpstreamStyle = false;
-                if (disableLegacyStyle && plugins.ContainsKey("agy-claude-style") && plugins["agy-claude-style"] is Dictionary<string, object>)
+                if (disableLegacyStyle &&
+                    Directory.Exists(GetLegacyStylePluginDir()) &&
+                    plugins.ContainsKey("agy-claude-style") &&
+                    plugins["agy-claude-style"] is Dictionary<string, object>)
                 {
                     Dictionary<string, object> legacyEntry = (Dictionary<string, object>)plugins["agy-claude-style"];
                     if (legacyEntry.ContainsKey("enabled") && legacyEntry["enabled"] is bool && (bool)legacyEntry["enabled"])
@@ -1121,6 +1151,10 @@ namespace AgyClaudeStudio.Installer
             OperationResult result = new OperationResult();
             result.Mode = "install";
             string installDir = Path.GetFullPath(string.IsNullOrEmpty(opts.InstallDir) ? GetDefaultInstallDir() : opts.InstallDir).TrimEnd('\\', '/');
+            if (IsUpstreamStylePluginTarget(installDir))
+            {
+                throw new InvalidOperationException("目标目录属于独立上游插件 agy-claude-style，已中止安装以保护原插件。");
+            }
             result.InstallDir = installDir;
 
             Action<int, string> report = (pct, msg) =>
@@ -1330,6 +1364,10 @@ namespace AgyClaudeStudio.Installer
             OperationResult result = new OperationResult();
             result.Mode = "uninstall";
             string installDir = Path.GetFullPath(string.IsNullOrEmpty(opts.InstallDir) ? GetDefaultInstallDir() : opts.InstallDir).TrimEnd('\\', '/');
+            if (IsUpstreamStylePluginTarget(installDir))
+            {
+                throw new InvalidOperationException("目标目录属于独立上游插件 agy-claude-style，已中止卸载以保护原插件。");
+            }
             result.InstallDir = installDir;
             result.PluginDataDir = GetPluginDataDir();
 
@@ -1346,36 +1384,46 @@ namespace AgyClaudeStudio.Installer
                 StopProcessesInDirectory(GetLegacyStyleStandaloneDir(), (m) => report(28, m));
             }
 
-            report(38, "正在通过 CDP 恢复运行中的 Antigravity 原生界面...");
+            bool skipCdpTeardownForUpstream = Directory.Exists(GetLegacyStylePluginDir()) &&
+                IsHostPluginEnabled("agy-claude-style") &&
+                !IsHostPluginEnabled("agy-claude-studio");
             int? port = CdpHelper.ReadPort(opts.CdpPort);
             result.CdpPort = port;
             string removeExpr = null;
-            if (File.Exists(Path.Combine(installDir, "manifest.json")))
+            if (skipCdpTeardownForUpstream)
             {
-                try { removeExpr = PluginManifest.Load(installDir).RemoveExpression; } catch { }
+                report(44, "检测到当前正在使用独立上游插件 AGY Claude Style，已跳过实时 CDP 清理以免影响上游界面");
             }
-            if (string.IsNullOrEmpty(removeExpr))
+            else
             {
-                try
+                report(38, "正在通过 CDP 恢复运行中的 Antigravity 原生界面...");
+                if (File.Exists(Path.Combine(installDir, "manifest.json")))
                 {
-                    using (Stream resStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("AGY_PAYLOAD.zip"))
-                    using (ZipArchive archive = new ZipArchive(resStream, ZipArchiveMode.Read))
+                    try { removeExpr = PluginManifest.Load(installDir).RemoveExpression; } catch { }
+                }
+                if (string.IsNullOrEmpty(removeExpr))
+                {
+                    try
                     {
-                        ZipArchiveEntry entry = archive.GetEntry("manifest.json");
-                        if (entry != null)
+                        using (Stream resStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("AGY_PAYLOAD.zip"))
+                        using (ZipArchive archive = new ZipArchive(resStream, ZipArchiveMode.Read))
                         {
-                            using (StreamReader sr = new StreamReader(entry.Open(), Encoding.UTF8))
+                            ZipArchiveEntry entry = archive.GetEntry("manifest.json");
+                            if (entry != null)
                             {
-                                Dictionary<string, object> raw = MiniJson.ParseObject(sr.ReadToEnd());
-                                if (raw.ContainsKey("removeExpression")) removeExpr = raw["removeExpression"] as string;
+                                using (StreamReader sr = new StreamReader(entry.Open(), Encoding.UTF8))
+                                {
+                                    Dictionary<string, object> raw = MiniJson.ParseObject(sr.ReadToEnd());
+                                    if (raw.ContainsKey("removeExpression")) removeExpr = raw["removeExpression"] as string;
+                                }
                             }
                         }
                     }
+                    catch { }
                 }
-                catch { }
             }
 
-            if (port.HasValue && !string.IsNullOrEmpty(removeExpr))
+            if (!skipCdpTeardownForUpstream && port.HasValue && !string.IsNullOrEmpty(removeExpr))
             {
                 try
                 {
