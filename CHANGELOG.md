@@ -2,6 +2,32 @@
 
 All notable changes to **Claude Studio (`agy-claude-studio`)** and its upstream base **AGY Claude Style (`0DNANCY/agy-claude-style`)** are documented in this file.
 
+## [v2.5.1] - 2026-12-08
+
+> [中文](#v251-更新亮点) · [English](#whats-new-in-v251)
+
+### v2.5.1 更新亮点
+
+`v2.5.1` 是一个针对 Windows 一键安装器的紧急维护补丁：修复了安装程序将独立维护的上游插件 **AGY Claude Style**（`~/.gemini/config/plugins/agy-claude-style`）误判为 Claude Studio 旧版遗留并自动删除目录的问题。
+
+#### 问题修复
+
+- **修复 Windows 安装器误判并误删上游 `agy-claude-style` 插件目录**：安装程序不再将 `plugins/agy-claude-style` 识别为旧版遗留安装，也不会停止其进程或删除该插件目录（仅清理 Claude Studio 早期的 `%LOCALAPPDATA%` 独立守护遗留）；若检测到上游插件当前处于启用状态，界面仅给出温和提示，安装时仅在宿主配置中暂停其启用以避免界面样式注入冲突，完整保留原插件文件与个人数据；若原本已停用，安装界面直接显示环境整洁。
+
+---
+
+### What's New in v2.5.1
+
+`v2.5.1` is a targeted hotfix for the Windows one-click installer that stops it from misclassifying and deleting the independent upstream **AGY Claude Style** plugin (`~/.gemini/config/plugins/agy-claude-style`) as a legacy Claude Studio installation.
+
+#### Bug Fixes
+
+- **Stop Windows Installer from Treating Upstream `agy-claude-style` as Legacy**: The installer no longer lists `plugins/agy-claude-style` as a legacy install, no longer terminates its processes, and never deletes its plugin directory (legacy cleanup now targets only old standalone `%LOCALAPPDATA%` watchers). If the upstream plugin is currently enabled in host config, the installer shows an informational notice and only pauses it in host config to avoid duplicate UI injection conflicts while keeping all files and data intact; when already disabled, the environment banner cleanly reports no conflicts.
+
+**Full Changelog**: https://github.com/eosglyph/agy-claude-studio/compare/v2.5.0...v2.5.1
+
+---
+
 ## [v2.5.0] - 2026-12-08
 
 > [中文](#v250-更新亮点) · [English](#whats-new-in-v250)
