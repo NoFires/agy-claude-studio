@@ -420,13 +420,14 @@ test(
     fs.mkdirSync(mockAgDir, { recursive: true });
     fs.writeFileSync(mockAgExe, 'MZ-mock-antigravity', 'utf8');
 
-    // Seed all legacy 2.1.0 / 2.2.0 / 2.2.1 artifacts + user personal files that MUST survive!
+    // Seed legacy 2.1.0 / 2.2.0 / 2.2.1 standalone artifacts + independent upstream plugin + user personal files that MUST survive!
     const legacyStyleDir = path.join(localAppData, 'agy-claude-style');
     const legacyStudioDir = path.join(localAppData, 'agy-claude-studio');
-    const legacyStylePluginDir = path.join(userProfile, '.gemini', 'config', 'plugins', 'agy-claude-style');
+    const upstreamStylePluginDir = path.join(userProfile, '.gemini', 'config', 'plugins', 'agy-claude-style');
+    const upstreamStyleMarker = path.join(upstreamStylePluginDir, 'upstream-keep.txt');
     fs.mkdirSync(legacyStyleDir, { recursive: true });
     fs.mkdirSync(legacyStudioDir, { recursive: true });
-    fs.mkdirSync(legacyStylePluginDir, { recursive: true });
+    fs.mkdirSync(upstreamStylePluginDir, { recursive: true });
     fs.mkdirSync(startupDir, { recursive: true });
     fs.mkdirSync(startMenuDir, { recursive: true });
     fs.mkdirSync(desktopDir, { recursive: true });
@@ -436,7 +437,17 @@ test(
 
     fs.writeFileSync(path.join(legacyStyleDir, 'config.json'), JSON.stringify({ palette: 'host', language: 'en' }), 'utf8');
     fs.writeFileSync(path.join(legacyStudioDir, 'config.json'), JSON.stringify({ palette: 'obsidian', language: 'zh-CN' }), 'utf8');
-    fs.writeFileSync(path.join(legacyStylePluginDir, 'plugin.json'), '{"name":"agy-claude-style"}', 'utf8');
+    fs.writeFileSync(
+      path.join(upstreamStylePluginDir, 'plugin.json'),
+      JSON.stringify({
+        name: 'agy-claude-style',
+        displayName: 'AGY Claude Style',
+        version: '5.0.1',
+        repository: 'https://github.com/0DNANCY/agy-claude-style',
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(upstreamStyleMarker, 'must-not-delete-upstream-plugin', 'utf8');
     fs.writeFileSync(path.join(startupDir, 'AGY-Claude-Style.lnk'), 'legacy-startup', 'utf8');
     fs.writeFileSync(path.join(startupDir, 'Claude-Studio.lnk'), 'legacy-startup-2', 'utf8');
     fs.writeFileSync(path.join(desktopDir, 'Antigravity (AGY Claude Style).lnk'), 'legacy-desk', 'utf8');
@@ -535,7 +546,8 @@ test(
       assert.equal(st.installType, 'native-plugin');
       assert.equal(st.installDir, pluginDir);
       assert.equal(st.antigravityExe, mockAgExe);
-      assert.equal(st.legacyInstalls.length, 3);
+      assert.equal(st.legacyInstalls.length, 2, 'only legacy standalone installs reported, not upstream agy-claude-style plugin');
+      assert.equal(st.upstreamStylePluginEnabled, true, 'reports enabled upstream agy-claude-style plugin separately');
 
       // 2) Run --silent --desktop-shortcut install (full 3-safeguard flow)
       await runExe(
@@ -552,10 +564,12 @@ test(
       assert.equal(res1.preservedExistingConfig, true);
       assert.equal(res1.migratedConfigFrom, path.join(legacyStudioDir, 'config.json'));
 
-      // Safeguard 1: Legacy installs cleaned, user configs & Gemini.lnk preserved!
+      // Safeguard 1: Legacy standalone installs cleaned; independent upstream plugin, user configs & Gemini.lnk preserved!
       assert.equal(fs.existsSync(legacyStyleDir), false, 'v2.1.0 standalone dir removed');
       assert.equal(fs.existsSync(legacyStudioDir), false, 'v2.2.0/v2.2.1 standalone dir removed');
-      assert.equal(fs.existsSync(legacyStylePluginDir), false, 'legacy agy-claude-style plugin dir removed');
+      assert.equal(fs.existsSync(upstreamStylePluginDir), true, 'upstream agy-claude-style plugin dir must NOT be deleted');
+      assert.equal(fs.readFileSync(upstreamStyleMarker, 'utf8'), 'must-not-delete-upstream-plugin', 'upstream plugin files untouched');
+      assert.equal(res1.cleanedLegacyItems.includes('legacy-plugin:agy-claude-style'), false);
       assert.equal(fs.existsSync(path.join(startupDir, 'AGY-Claude-Style.lnk')), false);
       assert.equal(fs.existsSync(path.join(startupDir, 'Claude-Studio.lnk')), false);
       assert.equal(fs.existsSync(path.join(desktopDir, 'Antigravity (AGY Claude Style).lnk')), false);
@@ -614,6 +628,20 @@ test(
       assert.equal(fs.readFileSync(oldScript, 'utf8'), original);
       assert.equal(res2.preservedExistingConfig, true);
       assert.equal(JSON.parse(fs.readFileSync(path.join(pluginDataDir, 'config.json'), 'utf8')).language, 'ja');
+      assert.equal(fs.readFileSync(upstreamStyleMarker, 'utf8'), 'must-not-delete-upstream-plugin', 'upstream plugin survives upgrades too');
+
+      // 3B) --status after install reports clean environment when upstream plugin is paused
+      const outStatusAfter = path.join(workDir, 'status-after.json');
+      await runExe(
+        installerExe,
+        ['--status', '--antigravity-exe', mockAgExe, '--cdp-port', '1', '--out', outStatusAfter],
+        15000,
+        testEnv
+      );
+      const stAfter = JSON.parse(fs.readFileSync(outStatusAfter, 'utf8'));
+      assert.equal(stAfter.installed, true);
+      assert.equal(stAfter.legacyInstalls.length, 0);
+      assert.equal(stAfter.upstreamStylePluginEnabled, false);
 
       // 4) --uninstall from copied uninstaller restores CDP pages, disables host plugin, removes pluginDir & shortcuts, preserves plugin_data!
       const port = await mockCdp.start();
