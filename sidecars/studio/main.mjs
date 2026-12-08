@@ -17,7 +17,6 @@ import {
   resetI18nPackApi,
 } from './server/sync-apis.mjs';
 import {
-  collectUntranslatedUi,
   openUsageMonitorPaneInHost,
   showScriptOutputInHostChat,
   openSideQuestionInHost,
@@ -73,9 +72,6 @@ function registerStudioApis(app, ResponseClass = globalThis.Response) {
     }
   });
   api('/api/sync-i18n-compat', async () => syncI18nCompatWhitelist());
-  api('/api/i18n/collect', async (data) => new ResponseClass(JSON.stringify(await collectUntranslatedUi(data)), {
-    status: 200, contentType: 'application/json', headers: { ...NO_STORE_HEADERS, 'Content-Type': 'application/json' },
-  }));
   api('/api/i18n-pack/sync', async (data) => syncI18nPackApi({ lang: data?.lang }));
   api('/api/i18n-pack/reset', async (data) => resetI18nPackApi({ lang: data?.lang }));
   api('/api/periodic-sync', async () => syncPeriodicElementsApi());

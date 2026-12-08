@@ -1488,7 +1488,6 @@ test('Studio settings context menu renders 1 master switch + collapsible 2x2 pil
     toggleGroupCollapse() {},
     setSettingsAccordionOpen() {},
     buildDepthControl: () => makeEl('div'),
-    buildUiStringCollector: () => makeEl('div'),
     buildAiTranslateCard: () => makeEl('div'),
     hasClearableAiTrKey: () => false,
     buildAiTranslateClearKeyRow: () => makeEl('div'),

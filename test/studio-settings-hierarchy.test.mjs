@@ -166,7 +166,6 @@ function createStudioSettingsHarness(initialCfg = {}) {
     renderNotifySection() {},
     renderSettingsRail() {},
     buildDepthControl: () => makeEl('div'),
-    buildUiStringCollector: () => makeEl('div'),
     buildAiTranslateCard: () => makeEl('div'),
     hasClearableAiTrKey: () => false,
     buildAiTranslateClearKeyRow: () => makeEl('div'),
@@ -199,7 +198,7 @@ function createStudioSettingsHarness(initialCfg = {}) {
 }
 
 test('Studio settings hierarchy wraps parent-child clusters cleanly across Appearance, Efficiency, Telemetry, and Thought', async () => {
-  const { ctx, sectionsEl, flush } = createStudioSettingsHarness({
+  const { ctx, sectionsEl, apiCalls, flush } = createStudioSettingsHarness({
     glassEffect: true,
     composerRestyle: true,
     placeholderStyle: 'studio',
@@ -401,7 +400,7 @@ test('hudTopBar 1-line chips and placeholderStyle 2-state segmented control upda
 });
 
 test('All 5 locales define subCluster copy and Studio CSS keeps performance guardrails', async () => {
-  const { ctx, sectionsEl, flush } = createStudioSettingsHarness({
+  const { ctx, sectionsEl, apiCalls, flush } = createStudioSettingsHarness({
     usageStatsEnabled: true,
     inlineStats: true,
     hudTopBar: true,
@@ -561,7 +560,7 @@ test('Unsaved /compact draft survives cluster expand/collapse and clears on comp
 });
 
 test('Precise subtitle deduplication hides redundant .row-desc (preserving hover title), keeps guidance hints, and moves sidebarExtensionsSection into Labs', async () => {
-  const { ctx, sectionsEl, flush } = createStudioSettingsHarness({
+  const { ctx, sectionsEl, apiCalls, flush } = createStudioSettingsHarness({
     receivePrerelease: false,
     glassEffect: true,
     composerRestyle: true,
@@ -620,5 +619,15 @@ test('Precise subtitle deduplication hides redundant .row-desc (preserving hover
   await flush();
   const labsExtRow = sectionsEl.querySelector('[data-group-id="labs"] [data-row-key="sidebarExtensionsSection"]');
   assert.ok(labsExtRow, 'sidebarExtensionsSection renders inside labs when receivePrerelease is true');
-  assert.ok(labsExtRow.querySelector('.row-desc')?.textContent, 'labs experimental item retains its description');
+  assert.equal(labsExtRow.querySelector('.row-name')?.textContent, '侧栏 DEMO');
+  assert.equal(labsExtRow.querySelector('.row-desc')?.textContent, '验证中功能，暂不对外开放');
+  assert.ok(labsExtRow.classList.contains('is-dimmed'), 'sidebar DEMO row is dimmed in labs');
+  const labsCb = labsExtRow.querySelector('input');
+  assert.equal(labsCb.checked, false, 'sidebar DEMO switch stays unchecked');
+  assert.equal(labsCb.disabled, true, 'sidebar DEMO switch is disabled');
+  const savesBefore = apiCalls.length;
+  labsCb.checked = true;
+  labsCb.fire('change');
+  await flush();
+  assert.equal(apiCalls.length, savesBefore, 'disabled sidebar DEMO switch ignores change events');
 });

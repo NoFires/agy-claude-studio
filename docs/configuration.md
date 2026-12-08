@@ -47,7 +47,7 @@ The **Main conversations only** push setting (`suppressChildNotifications` in `n
 | `sidebarRestyle` | `boolean` | `true` | 侧边栏重塑与视觉统一 / Claude-style sidebar restyling |
 | `sidebarPolish` | `boolean` | `false` | 项目树导引线、高亮当前对话所属项目 / Project guides and active project highlight |
 | `sidebarEmptyCollapse` | `boolean` | `false` | 启用后空项目占位行默认折叠，点击标题展开 / Hide empty project placeholders until the heading is clicked |
-| `sidebarExtensionsSection` | `boolean` | `false` | 扩展区优先在已验证的宿主画布打开 / Show host-supported extensions, preferring a verified native canvas |
+| `sidebarExtensionsSection` | `boolean` | `false` | 侧栏 DEMO（验证中功能，控制室中暂置灰不对外开放） / Sidebar Demo (under validation; disabled in Studio UI) |
 | `sidebarCompact` | `boolean` | `true` | 侧边栏紧凑行距 / Compact sidebar spacing |
 | `composerRestyle` | `boolean` | `true` | 极简输入框重塑（关闭时完全隔离原生布局） / Minimalist composer (`false` isolates stock layout) |
 | `placeholderStyle` | `'studio'` \| `'host'` | `'studio'` | 输入框占位引导文案风格 / Composer placeholder style |

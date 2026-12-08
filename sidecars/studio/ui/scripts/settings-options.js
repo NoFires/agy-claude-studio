@@ -55,6 +55,7 @@
     }
 
     function isRowDimmed(key, cfg) {
+      if (key === 'sidebarExtensionsSection') return true;
       if (key === 'sidebarGlassOpacity' && cfg?.glassEffect === false) return true;
       if (key === 'placeholderStyle' && cfg?.composerRestyle === false) return true;
       if (key === 'homeRipple' && cfg?.homeLayout === 'off') return true;

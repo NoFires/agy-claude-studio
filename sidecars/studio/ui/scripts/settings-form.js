@@ -123,6 +123,7 @@
       cb.disabled = Boolean(disabled);
       if (ariaLabel) cb.setAttribute('aria-label', ariaLabel);
       cb.addEventListener('change', () => {
+        if (cb.disabled) return;
         if (typeof onChange === 'function') {
           onChange(cb);
           return;
@@ -162,6 +163,7 @@
       if (key === 'mascot') return cfg[key] === 'crab';
       if (key === 'pinRightPane') return getEffectivePinRightPane(cfg) === 'studio';
       if (key === 'nativeContextRing') return cfg[key] !== 'hide' && cfg[key] !== false;
+      if (key === 'sidebarExtensionsSection') return false;
       if (key === 'usageStatsEnabled') return statsOn;
       return Boolean(cfg[key]);
     }
@@ -1181,7 +1183,6 @@
             body.appendChild(buildAiTranslateClearKeyRow());
           }
         }
-        if (group.id === 'translation') body.appendChild(buildUiStringCollector(t.collector));
         sec.appendChild(body);
         container.appendChild(sec);
       }
