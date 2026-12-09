@@ -1079,11 +1079,16 @@ test('configSchemaVersion v2->v3 enables pinRightPane once on v1 upgrade while r
       ['compactPresetDev', 'dev'],
       ['compactPresetContinue', 'continue'],
       ['compactPresetHandoff', 'handoff'],
+      ['compactPresetAi', 'ai'],
     ]) {
       const text = ui[uiKey];
       assert.ok(text && text.length <= 600, `${lang}.${uiKey} must fit <= 600 chars (got ${text?.length})`);
       assert.equal(studioCopy[lang][htmlKey], text, `Studio COMPACT_PRESET_COPY.${lang}.${htmlKey} must match i18n-locales`);
     }
+    assert.ok(
+      typeof studioCopy[lang].aiNotice === 'string' && studioCopy[lang].aiNotice.trim().length > 0,
+      `Studio COMPACT_PRESET_COPY.${lang}.aiNotice must explain extra token usage`
+    );
   }
 });
 

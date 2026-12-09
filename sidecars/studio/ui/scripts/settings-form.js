@@ -342,6 +342,8 @@
           ? cpCopy.continue
           : presetMode === 'handoff'
           ? cpCopy.handoff
+          : presetMode === 'ai'
+          ? cpCopy.ai
           : String(cfg.compactCustomText || '');
       const box = document.createElement('div');
       box.className = 'compact-preset-box';
@@ -854,6 +856,22 @@
                 drawer.className = 'cluster-drawer';
                 const presetRow = buildStandardRow('compactPreset', cfg, t, statsOn, { attached: true });
                 if (presetRow) drawer.appendChild(presetRow);
+                if (cfg.compactPreset === 'ai') {
+                  const cpCopy = COMPACT_PRESET_COPY[currentConfig.language] || COMPACT_PRESET_COPY['zh-CN'];
+                  if (cpCopy?.aiNotice) {
+                    const notice = document.createElement('div');
+                    notice.className = 'ai-tr-warn-banner';
+                    notice.setAttribute('data-compact-ai-notice', '1');
+                    const icon = document.createElement('span');
+                    icon.className = 'ai-tr-warn-banner-icon';
+                    icon.setAttribute('aria-hidden', 'true');
+                    icon.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12.5"/><circle cx="12" cy="16" r="0.6" fill="currentColor"/></svg>';
+                    const msg = document.createElement('span');
+                    msg.textContent = cpCopy.aiNotice;
+                    notice.append(icon, msg);
+                    drawer.appendChild(notice);
+                  }
+                }
                 const presetBox = buildCompactPresetBox(cfg);
                 if (presetBox) drawer.appendChild(presetBox);
                 cluster.appendChild(drawer);

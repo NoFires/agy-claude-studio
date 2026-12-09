@@ -148,7 +148,7 @@ curl -fsSL https://raw.githubusercontent.com/eosglyph/agy-claude-studio/main/ins
 | `pinRightPane` | `'studio'` | 最右侧独立三栏常驻控制室开关（`'studio'` \| `'off'`） |
 | `stepTimelineStyle` | `'card'` | 消息流思考与工具步骤风格（`'card'` \| `'guide'` \| `'off'`） |
 | `effortSliderStyle` | `'chatgpt'` | 思考强度滑块风格（`'chatgpt'` \| `'claude'` \| `'off'`） |
-| `compactPreset` | `'clean'` | `/compact` 默认预设（`'empty'` \| `'clean'` \| `'dev'` \| `'continue'` \| `'handoff'` \| `'custom'`） |
+| `compactPreset` | `'clean'` | `/compact` 默认预设（`'empty'` \| `'clean'` \| `'dev'` \| `'continue'` \| `'handoff'` \| `'ai'` \| `'custom'`） |
 | `ringMode` / `nativeContextRing` | `'quota'` / `'auto'` | 右下角双窗口配额/上下文圆环与宿主原生圆环互补策略 |
 | `thoughtTranslate` | `true` | 可展开的思考摘要按需翻译，默认点击触发 |
 | `quotaAutoRetry` | `true` | 配额耗尽自动退避重试与统一限额卡片 |
