@@ -154,6 +154,7 @@ test('ui-runtime shows inline compact guide hint only when standalone compact pi
     title: 'Test - Antigravity',
     createElement: (t) => makeEl(t),
     getElementById: (id) => docEl.querySelector('#' + id),
+    getElementById: (id) => docEl.querySelector(`#${id}`),
     querySelector: (s) => docEl.querySelector(s),
     querySelectorAll: (s) => docEl.querySelectorAll(s),
     addEventListener: () => {},
@@ -447,6 +448,7 @@ test('ui-runtime clicks inner mention row (not outer option) when filling /compa
     title: 'Test - Antigravity',
     createElement: (t) => makeEl(t),
     getElementById: (id) => docEl.querySelector('#' + id),
+    getElementById: (id) => docEl.querySelector(`#${id}`),
     querySelector: (s) => docEl.querySelector(s),
     querySelectorAll: (s) => docEl.querySelectorAll(s),
     execCommand: (cmd, _ui, val) => {
@@ -689,6 +691,7 @@ test('compactPreset config validation, sanitization, and auto-fill after /compac
     title: 'Test - Antigravity',
     createElement: (t) => makeEl(t),
     getElementById: (id) => docEl.querySelector('#' + id),
+    getElementById: (id) => docEl.querySelector(`#${id}`),
     querySelector: (s) => docEl.querySelector(s),
     querySelectorAll: (s) => docEl.querySelectorAll(s),
     execCommand: (cmd, _ui, val) => {
@@ -1511,6 +1514,395 @@ test('/btw draft protection preserves non-empty drafts, handles restore errors w
     await new Promise((r) => setTimeout(r, 180));
     assert.equal(sqTabBtn.clicks, clicksAtRestore, 'Destroyed runtime must not fire delayed tab click');
     assert.equal(sqEditor.focusCount, focusAtRestore, 'Destroyed runtime must not steal focus after unmount');
+  } finally {
+    for (const id of timers) clearTimeout(id);
+  }
+});
+
+test('compactPreset ai fills plain-text directive without /compact token and compact-prompt card supports Fill Only and Compact with Plan', async () => {
+  assert.equal(cdp.validateConfigSetting('compactPreset', 'ai'), true);
+  assert.equal(cdp.sanitizeConfig({ compactPreset: 'ai' }).compactPreset, 'ai');
+  const studioHtml = readStudioHtml();
+  assert.ok(studioHtml.includes("['ai', '智能定制（AI 生成）']"), 'Studio UI includes ai compact preset option');
+
+  const timers = new Set();
+  const insertedTexts = [];
+  let sendClicks = 0;
+  let cancelVisible = true;
+
+  const makeEl = (tag, opts = {}) => {
+    const attrs = new Map(Object.entries(opts.attrs || {}));
+    const classes = new Set((opts.className || '').split(/\s+/).filter(Boolean));
+    const children = [];
+    const listeners = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      nodeType: 1,
+      parentElement: null,
+      parentNode: null,
+      children,
+      childNodes: children,
+      isConnected: true,
+      disabled: Boolean(opts.disabled),
+      hidden: false,
+      value: opts.value || '',
+      rows: opts.rows || 0,
+      _text: opts.text || '',
+      style: { _props: {}, setProperty(k, v) { this._props[k] = String(v); }, getPropertyValue(k) { return this._props[k] || ''; }, removeProperty(k) { delete this._props[k]; } },
+      classList: {
+        add(...cs) { cs.forEach((c) => classes.add(c)); },
+        remove(...cs) { cs.forEach((c) => classes.delete(c)); },
+        contains(c) { return classes.has(c); },
+        toggle(c, f) { if (f === undefined ? !classes.has(c) : f) classes.add(c); else classes.delete(c); },
+      },
+      get id() { return attrs.get('id') || ''; },
+      set id(v) { attrs.set('id', String(v)); },
+      get className() { return Array.from(classes).join(' '); },
+      set className(v) { classes.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c)); },
+      get textContent() { return children.length ? children.map((c) => c.textContent).join('') : this._text; },
+      set textContent(v) { this._text = String(v ?? ''); children.length = 0; },
+      get innerText() { return this.textContent; },
+      set innerHTML(v) { this._html = String(v ?? ''); },
+      get innerHTML() { return this._html || ''; },
+      get firstElementChild() { return children[0] || null; },
+      get lastElementChild() { return children[children.length - 1] || null; },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      getAttributeNames() { return Array.from(attrs.keys()); },
+      appendChild(c) { c.parentElement = this; c.parentNode = this; children.push(c); return c; },
+      insertBefore(c, ref) {
+        c.parentElement = this; c.parentNode = this;
+        const idx = ref ? children.indexOf(ref) : -1;
+        if (idx >= 0) children.splice(idx, 0, c);
+        else children.push(c);
+        return c;
+      },
+      remove() {
+        if (this.parentElement) {
+          const i = this.parentElement.children.indexOf(this);
+          if (i >= 0) this.parentElement.children.splice(i, 1);
+          this.parentElement = null;
+          this.parentNode = null;
+        }
+        this.isConnected = false;
+      },
+      addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+      removeEventListener(type, fn) { if (listeners.has(type)) listeners.set(type, listeners.get(type).filter((x) => x !== fn)); },
+      dispatchEvent(ev) {
+        const e = ev || { type: '' };
+        e.stopPropagation ||= () => {};
+        e.preventDefault ||= () => {};
+        e.target ||= this;
+        for (const fn of (listeners.get(e.type) || []).slice()) fn(e);
+        return true;
+      },
+      click() {
+        if (this.disabled) return;
+        this.dispatchEvent({ type: 'click', target: this, stopPropagation() {}, preventDefault() {} });
+      },
+      focus() {},
+      getBoundingClientRect() { return { left: 10, top: 10, right: 320, bottom: 40, width: 310, height: 30 }; },
+      matches(sel) {
+        return sel.split(',').some((raw) => {
+          const s = raw.trim();
+          if (!s) return false;
+          if (s.includes(' ')) {
+            const parts = s.split(/\s+/);
+            if (!this.matches(parts[parts.length - 1])) return false;
+            let cur = this.parentElement;
+            for (let pi = parts.length - 2; pi >= 0; pi--) {
+              let found = false;
+              while (cur) {
+                if (cur.matches(parts[pi])) { found = true; cur = cur.parentElement; break; }
+                cur = cur.parentElement;
+              }
+              if (!found) return false;
+            }
+            return true;
+          }
+          let rest = s;
+          const tagMatch = rest.match(/^([a-zA-Z0-9_-]+)/);
+          if (tagMatch) {
+            if (this.tagName !== tagMatch[1].toUpperCase()) return false;
+            rest = rest.slice(tagMatch[1].length);
+          }
+          const attrMatches = [...rest.matchAll(/\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/g)];
+          for (const m of attrMatches) {
+            if (m[2] !== undefined) {
+              if (this.getAttribute(m[1]) !== m[2]) return false;
+            } else if (!this.hasAttribute(m[1])) return false;
+          }
+          rest = rest.replace(/\[[^\]]+\]/g, '');
+          const idMatch = rest.match(/#([a-zA-Z0-9_-]+)/);
+          if (idMatch && this.id !== idMatch[1]) return false;
+          rest = rest.replace(/#[a-zA-Z0-9_-]+/g, '');
+          const clsMatches = [...rest.matchAll(/\.([a-zA-Z0-9_-]+)/g)];
+          for (const m of clsMatches) {
+            if (!this.classList.contains(m[1])) return false;
+          }
+          return true;
+        });
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) { if (cur.matches(sel)) return cur; cur = cur.parentElement; }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (c.matches && c.matches(sel)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+    };
+    return el;
+  };
+
+  const docEl = makeEl('html');
+  const head = makeEl('head');
+  const body = makeEl('body');
+  docEl.appendChild(head);
+  docEl.appendChild(body);
+
+  const convoView = makeEl('div', { attrs: { 'data-testid': 'conversation-view' } });
+  body.appendChild(convoView);
+
+  // Assistant reply containing real Antigravity .md-code-surface with compact-prompt language tag
+  const respEl = makeEl('div', { attrs: { 'data-testid': 'planner-response-text' } });
+  const mdRoot = makeEl('div', { attrs: { 'data-markdown-root': '' } });
+  const pre = makeEl('pre');
+  const surf = makeEl('div', { className: 'md-code-surface' });
+  const surfHead = makeEl('div');
+  surfHead.appendChild(makeEl('div', { className: 'font-sans text-base text-muted-foreground', text: 'compact-prompt' }));
+  const surfBody = makeEl('div', { className: 'p-3' });
+  const codeBlock = makeEl('div', { className: 'code-block' });
+  const line1 = makeEl('div', { className: 'line-content', text: '/compact 丢弃旧日志与调试试错；保留 worktree/compact-ai-preset 现状。' });
+  const line2 = makeEl('div', { className: 'line-content', text: '压缩完成后仅简短确认并等待下一步指示。' });
+  codeBlock.appendChild(line1);
+  codeBlock.appendChild(line2);
+  surfBody.appendChild(codeBlock);
+  surf.appendChild(surfHead);
+  surf.appendChild(surfBody);
+  pre.appendChild(surf);
+  mdRoot.appendChild(pre);
+  respEl.appendChild(mdRoot);
+  convoView.appendChild(respEl);
+
+  const box = makeEl('div', { attrs: { 'data-testid': 'agent-input-box' } });
+  const card = makeEl('div', { className: 'surface-composer-card' });
+  const wrap = makeEl('div');
+  const ed = makeEl('div', { attrs: { contenteditable: 'true' } });
+  wrap.appendChild(ed);
+  card.appendChild(wrap);
+  const cancelBtn = makeEl('button', { attrs: { 'data-testid': 'input-cancel-button' } });
+  const sendBtn = makeEl('button', { attrs: { 'data-testid': 'send-button' } });
+  sendBtn.addEventListener('click', () => { sendClicks += 1; });
+  box.appendChild(card);
+  box.appendChild(cancelBtn);
+  box.appendChild(sendBtn);
+  convoView.appendChild(box);
+
+  let lexNodes = [];
+  const lexListeners = [];
+  ed.__lexicalEditor = {
+    getEditorState: () => ({ toJSON: () => ({ root: { children: lexNodes.length ? [{ children: lexNodes }] : [] } }) }),
+    registerUpdateListener: (fn) => { lexListeners.push(fn); return () => {}; },
+    update: (fn) => {
+      lexNodes = [];
+      ed.textContent = '';
+      try { fn(); } catch {}
+    },
+    _editorState: { _nodeMap: new Map([['root', { clear() { lexNodes = []; ed.textContent = ''; }, select() {} }]]) },
+  };
+
+  let menuEl = null;
+  const mountMenu = () => {
+    if (menuEl) menuEl.remove();
+    menuEl = makeEl('div', { attrs: { 'data-mention-menu': '1' } });
+    const opt = makeEl('div', { attrs: { role: 'option' } });
+    const inner = makeEl('div', { className: 'cursor-pointer' });
+    inner.appendChild(makeEl('span', { attrs: { 'data-testid': 'menu-option-label' }, text: '/compact' }));
+    inner.addEventListener('click', () => {
+      menuEl?.remove();
+      menuEl = null;
+      ed.textContent = '';
+      const p = makeEl('p');
+      const chip = makeEl('span', { attrs: { 'data-lexical-decorator': 'true' }, text: 'compact' });
+      p.appendChild(chip);
+      p.appendChild(makeEl('span', { text: ' ' }));
+      ed.appendChild(p);
+      lexNodes = [
+        { type: 'contextScopeItemMention', trigger: '@', value: '/compact', recipe: '{"uri":"file:///compact"}' },
+        { type: 'text', text: ' ' },
+      ];
+    });
+    opt.appendChild(inner);
+    menuEl.appendChild(opt);
+    body.appendChild(menuEl);
+  };
+
+  const doc = {
+    documentElement: docEl,
+    head,
+    body,
+    readyState: 'complete',
+    hidden: false,
+    createElement: (tag) => makeEl(tag),
+    createTextNode: (t) => makeEl('span', { text: t }),
+    getElementById: (id) => docEl.querySelector(`#${id}`),
+    querySelector: (s) => docEl.querySelector(s),
+    querySelectorAll: (s) => docEl.querySelectorAll(s),
+    execCommand: (cmd, _ui, val) => {
+      if (cmd === 'selectAll') return true;
+      if (cmd === 'delete') { ed.textContent = ''; lexNodes = []; return true; }
+      if (cmd === 'insertText') {
+        insertedTexts.push(val);
+        if (val === '/compact') {
+          ed.textContent = '/compact';
+          lexNodes = [{ type: 'text', text: '/compact' }];
+          const id = setTimeout(() => mountMenu(), 25);
+          timers.add(id);
+          return true;
+        }
+        if (lexNodes.some((n) => n.type === 'contextScopeItemMention')) {
+          lexNodes = [lexNodes[0], { type: 'text', text: ` ${val}` }];
+          const p = ed.querySelector('p') || ed;
+          p.appendChild(makeEl('span', { text: val }));
+          return true;
+        }
+        ed.textContent = val;
+        lexNodes = [{ type: 'text', text: val }];
+        return true;
+      }
+      return false;
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const sandbox = {
+    document: doc,
+    navigator: { language: 'zh-CN' },
+    location: { protocol: 'https:', href: 'https://127.0.0.1:1161/', pathname: '/' },
+    localStorage: { _m: {}, getItem(k) { return this._m[k] || null; }, setItem(k, v) { this._m[k] = String(v); } },
+    getComputedStyle: (el) => {
+      if (el === cancelBtn) return { display: cancelVisible ? 'inline-flex' : 'none', visibility: 'visible', opacity: '1', getPropertyValue: () => '' };
+      return { display: 'inline-flex', visibility: 'visible', opacity: '1', paddingRight: '8px', getPropertyValue: () => '' };
+    },
+    matchMedia: () => ({ matches: false }),
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: (fn) => { const id = setTimeout(() => fn(Date.now()), 5); timers.add(id); return id; },
+    cancelAnimationFrame: (id) => { timers.delete(id); clearTimeout(id); },
+    setTimeout: (fn, ms) => { const id = setTimeout(fn, ms); timers.add(id); return id; },
+    clearTimeout: (id) => { timers.delete(id); clearTimeout(id); },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    performance: { now: () => Date.now() },
+    Math, Date, JSON, Map, Set, Array, Object, String, Number, Boolean, Promise, Uint8Array, Float32Array, Intl, RegExp,
+    console,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  try {
+    vm.runInNewContext(
+      cdp.buildInjectExpression({
+        ...cdp.DEFAULT_CONFIG,
+        language: 'zh-CN',
+        compactEnhance: true,
+        compactPreset: 'ai',
+      }),
+      sandbox
+    );
+
+    // 1. While streaming (cancelBtn visible), compact-prompt card must NOT prematurely mount
+    assert.equal(respEl.querySelector('.ag-cs-compact-plan-card'), null, 'Must defer card mount while last reply is streaming');
+    assert.equal(pre.getAttribute('data-ag-cs-compact-plan-src'), null);
+
+    // 2. Clicking /compact in ai mode inserts plain text directive WITHOUT /compact slash token
+    const aiFilled = sandbox.window.__agClaudeStudio.fillCompactCommand(card);
+    assert.equal(aiFilled, true);
+    assert.equal(insertedTexts.length, 1);
+    assert.ok(insertedTexts[0].includes('compact-prompt') && !insertedTexts[0].startsWith('/compact'), 'ai mode must insert plain directive without /compact token');
+    // Second click must not duplicate
+    sandbox.window.__agClaudeStudio.fillCompactCommand(card);
+    assert.equal(insertedTexts.length, 1, 'Repeated click in ai mode must not duplicate prompt');
+
+    // Clear composer and finish streaming -> card mounts & strips leading /compact prefix
+    ed.textContent = '';
+    lexNodes = [];
+    insertedTexts.length = 0;
+    cancelVisible = false;
+    sandbox.window.__agClaudeStudio.refreshConfig({ compactPreset: 'ai' });
+
+    const planCard = respEl.querySelector('.ag-cs-compact-plan-card');
+    assert.ok(planCard, 'Must mount custom compaction plan card once streaming completes');
+    assert.equal(pre.getAttribute('data-ag-cs-compact-plan-src'), '1');
+    const ta = planCard.querySelector('.ag-cs-compact-plan-input');
+    assert.ok(ta.value.startsWith('丢弃旧日志与调试试错') && !ta.value.startsWith('/compact'), 'Must strip accidental leading /compact prefix');
+    const fillBtn = planCard.querySelector('.ag-cs-compact-plan-btn.is-secondary');
+    const runBtn = planCard.querySelector('.ag-cs-compact-plan-btn.is-primary');
+    const resetBtn = planCard.querySelector('.ag-cs-compact-plan-reset');
+    assert.equal(fillBtn.textContent, '仅填入');
+    assert.equal(runBtn.textContent, '按此方案压缩');
+    assert.equal(resetBtn.hidden, true);
+
+    // 3. Edit textarea with multi-line prompt -> reset button reveals; Fill Only invokes /compact token + edited text without sending
+    ta.value = '只保留当前 worktree 与未测项，丢弃历史日志。\n压缩完成后仅简短确认。';
+    ta.dispatchEvent({ type: 'input' });
+    assert.equal(resetBtn.hidden, false);
+    fillBtn.click();
+    await new Promise((r) => setTimeout(r, 260));
+    assert.equal(insertedTexts[0], '/compact', 'Fill Only must convert real /compact slash token');
+    assert.ok(insertedTexts[1] && insertedTexts[1].includes('只保留当前 worktree 与未测项'), 'Fill Only must insert edited custom prompt');
+    assert.equal(sendClicks, 0, 'Fill Only must never auto-submit');
+
+    // Simulate Lexical splitting multiline prompt into 2 paragraphs; clicking Compact with Plan must still submit seamlessly
+    lexNodes = [
+      { type: 'contextScopeItemMention', trigger: '@', value: '/compact', recipe: '{"uri":"file:///compact"}' },
+      { type: 'text', text: ' 只保留当前 worktree 与未测项，丢弃历史日志。' },
+    ];
+    // 4. Clicking primary Compact with Plan right after Fill Only submits directly via send-button
+    runBtn.click();
+    await new Promise((r) => setTimeout(r, 260));
+    assert.equal(sendClicks, 1, 'Compact with Plan must click native send-button once after verifying /compact chip + prompt');
+
+    // 5. Primary button blocks safely if conversation is busy
+    ed.textContent = '';
+    lexNodes = [];
+    cancelVisible = true;
+    runBtn.click();
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(sendClicks, 1, 'Must not auto-submit while conversation is running');
+    assert.ok(planCard.querySelector('.ag-cs-compact-plan-status').textContent.includes('正在运行'));
+
+    // 6. Primary button blocks safely if composer has unsaved user draft
+    cancelVisible = false;
+    ed.textContent = '我还有未发完的草稿';
+    lexNodes = [{ type: 'text', text: '我还有未发完的草稿' }];
+    runBtn.click();
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(sendClicks, 1, 'Must not clobber unsaved user draft');
+    assert.ok(planCard.querySelector('.ag-cs-compact-plan-status').textContent.includes('草稿'));
+
+    // 7. Reset restores original prompt; compactEnhance=false tears down cleanly and restores raw <pre>
+    resetBtn.click();
+    assert.ok(ta.value.startsWith('丢弃旧日志与调试试错'));
+    assert.equal(resetBtn.hidden, true);
+    sandbox.window.__agClaudeStudio.refreshConfig({ compactEnhance: false });
+    assert.equal(respEl.querySelector('.ag-cs-compact-plan-card'), null, 'Disabling compactEnhance must remove plan card');
+    assert.equal(pre.getAttribute('data-ag-cs-compact-plan-src'), null, 'Disabling compactEnhance must restore raw pre');
+
+    vm.runInNewContext(cdp.REMOVE_EXPRESSION, sandbox);
   } finally {
     for (const id of timers) clearTimeout(id);
   }

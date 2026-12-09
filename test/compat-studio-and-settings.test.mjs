@@ -1079,6 +1079,7 @@ test('configSchemaVersion v2->v3 enables pinRightPane once on v1 upgrade while r
       ['compactPresetDev', 'dev'],
       ['compactPresetContinue', 'continue'],
       ['compactPresetHandoff', 'handoff'],
+      ['compactPresetAi', 'ai'],
     ]) {
       const text = ui[uiKey];
       assert.ok(text && text.length <= 600, `${lang}.${uiKey} must fit <= 600 chars (got ${text?.length})`);

@@ -102,7 +102,7 @@
       data-ag-cs-rim data-ag-cs-ring-key data-ag-cs-sidebar data-ag-cs-sidebar-compact data-ag-cs-sidebar-glass data-ag-cs-sidebar-glass-clarity data-ag-cs-sidecar-id
       data-ag-cs-tree-row data-ag-cs-project-active data-ag-cs-empty-project data-ag-cs-empty-placeholder
       data-ag-cs-smooth-caret data-ag-cs-stats-key data-ag-cs-step-body data-ag-cs-step-icon
-      data-ag-cs-step-timeline data-ag-cs-compact-chat data-ag-cs-collapsed-last-turn data-ag-cs-duplicate-style data-ag-cs-style data-ag-cs-takeover data-ag-cs-thought-scroll
+      data-ag-cs-step-timeline data-ag-cs-compact-chat data-ag-cs-compact-plan-src data-ag-cs-collapsed-last-turn data-ag-cs-duplicate-style data-ag-cs-style data-ag-cs-takeover data-ag-cs-thought-scroll
       data-ag-cs-tool-counts data-ag-cs-top-key data-ag-cs-turn-key data-ag-cs-wf-row-summary data-ag-cs-wf-summary data-ag-cs-wf-text
     `.trim().split(/\s+/);
     const strip = el => {
@@ -146,7 +146,7 @@
     const taggedHosts = attrs.map(name => '[' + name + ']');
     taggedHosts.push('[style*="--ag-cs-"]'); // An interrupted teardown may already have cleared the marker.
     document.querySelectorAll(taggedHosts.join(', ')).forEach(stripHost);
-    for (const selector of ['.ag-cs-effort-badge', '.ag-cs-thought-orig-hidden']) {
+    for (const selector of ['.ag-cs-effort-badge', '.ag-cs-thought-orig-hidden', '.ag-cs-compact-plan-src-hidden']) {
       document.querySelectorAll(selector).forEach(el => el.classList.remove(selector.slice(1)));
     }
     const nodes = document.querySelectorAll(`
@@ -154,7 +154,7 @@
       .ag-cs-sidebar-extensions, .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-home-panel-seat,
       .ag-cs-ripple-host, .ag-cs-ripple-canvas, .ag-cs-crab, .ag-cs-inline-stats, .ag-cs-periodic-trigger,
       .ag-cs-orch-switch, .ag-cs-ps-backdrop, .ag-cs-ps-drawer, .ag-cs-context-ring, .ag-cs-um-ctx-proxy,
-      .ag-cs-native-compact, .ag-cs-ctx-popover, .ag-cs-effort-popover, .ag-cs-smooth-caret, .ag-cs-compact-hint, .ag-cs-turn-bar,
+      .ag-cs-native-compact, .ag-cs-ctx-popover, .ag-cs-effort-popover, .ag-cs-smooth-caret, .ag-cs-compact-hint, .ag-cs-compact-plan-card, .ag-cs-turn-bar,
       .ag-cs-hud-top-bar, .ag-cs-quota-floating-tip, .ag-cs-hud-bottom-bar, .ag-cs-hud-rim-progress, .ag-cs-hud-footer-chip,
       .ag-cs-thought-tr-bar, .ag-cs-thought-tr-btn, .ag-cs-thought-tr-box, .ag-cs-quota-retry-wrap,
       .ag-cs-quota-chat-card, #ag-cs-settings-sec, #ag-cs-theme-selector, #ag-cs-theme-dropdown,
@@ -319,6 +319,7 @@
     syncPassiveQuotaCache, getRingTelemetryForCard, teardownCompactGuideHints, fillBtwCommand,
     findHostReduxStore, resolveActiveConversationIdForHost, getSideQuestionsState,
     cancelSideQuestionRestore, openSideQuestion, fillCompactCommand,
+    syncCompactPlanCards, teardownCompactPlanCards,
     renderContextPopoverContent, positionPopoverAboveAnchor, openContextPopover, stepCrab,
     clearCrabPress, syncCrabVisibility, unmountCrab, clearTurnBadges, hideQuotaTip,
     closeDetachedHudOverlays, closeEffortPopover, refreshOpenEffortPopover,
@@ -573,6 +574,7 @@
     syncStreamStepVisuals();
     syncWorkedForSummaries();
     syncComposers(home);
+    syncCompactPlanCards();
     // A composer or its top bar may disappear in this very sync.
     closeDetachedHudOverlays();
     syncPinnedStudioDock();
@@ -1737,8 +1739,8 @@
     fillBtwCommand(scopeEl, opts) {
       return fillBtwCommand(scopeEl, opts);
     },
-    fillCompactCommand(scopeEl) {
-      return fillCompactCommand(scopeEl);
+    fillCompactCommand(scopeEl, opts) {
+      return fillCompactCommand(scopeEl, opts);
     },
     getSideQuestionsState(conversationId) {
       return getSideQuestionsState(conversationId);
@@ -1830,6 +1832,7 @@
       teardownThoughtAutoExpand,
       teardownQuotaAutoRetry,
       teardownCompactGuideHints,
+      teardownCompactPlanCards,
       teardownNativeContext,
       () => domTranslator && typeof domTranslator.destroy === 'function' && domTranslator.destroy(),
     ]) {
