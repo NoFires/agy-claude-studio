@@ -8,9 +8,9 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFile, spawn } = require('node:child_process');
+const { execFile, execFileSync, spawn } = require('node:child_process');
 
-const { normalizeCliPluginDataDir } = require('./cdp.js');
+const { ensureLoopbackNoProxy, normalizeCliPluginDataDir } = require('./cdp.js');
 
 const MAX_SCRIPTS = 32;
 const MAX_OUTPUT_BYTES = 16 * 1024;
@@ -290,11 +290,141 @@ function isLocalScriptPath(value) {
   ));
 }
 
-function scriptChildEnv(dataDir) {
-  const env = { ...process.env };
+const WINDOWS_INET_SETTINGS_REG_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+
+function getEnvCaseInsensitive(env, canonicalKey) {
+  if (!env || typeof env !== 'object') return '';
+  if (typeof env[canonicalKey] === 'string' && env[canonicalKey].trim()) {
+    return env[canonicalKey].trim();
+  }
+  const target = canonicalKey.toLowerCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toLowerCase() === target && typeof v === 'string' && v.trim()) {
+      return v.trim();
+    }
+  }
+  return '';
+}
+
+function normalizeHttpProxyUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || /[\x00-\x20\x7f]/.test(trimmed)) return '';
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed);
+  if (hasScheme && !/^https?:\/\//i.test(trimmed)) return '';
+  const candidate = hasScheme ? trimmed : `http://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (!parsed.hostname) return '';
+    if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) return '';
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+function setEnvCanonical(env, canonicalKey, value) {
+  const target = canonicalKey.toLowerCase();
+  for (const existingKey of Object.keys(env)) {
+    if (existingKey !== canonicalKey && existingKey.toLowerCase() === target) {
+      delete env[existingKey];
+    }
+  }
+  env[canonicalKey] = value;
+}
+
+function parseWindowsProxyServer(rawProxyServer) {
+  const trimmed = String(rawProxyServer || '').trim();
+  if (!trimmed) return null;
+  if (trimmed.includes('=')) {
+    const map = Object.create(null);
+    for (const part of trimmed.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const proto = part.slice(0, idx).trim().toLowerCase();
+      if (proto !== 'http' && proto !== 'https') continue;
+      const val = part.slice(idx + 1).trim();
+      if (!val) continue;
+      const normalized = normalizeHttpProxyUrl(val);
+      if (normalized) map[proto] = normalized;
+    }
+    const httpProxy = map.http || '';
+    const httpsProxy = map.https || httpProxy;
+    if (!httpProxy && !httpsProxy) return null;
+    return { httpProxy, httpsProxy };
+  }
+  const single = normalizeHttpProxyUrl(trimmed);
+  if (!single) return null;
+  return { httpProxy: single, httpsProxy: single };
+}
+
+function parseWindowsRegProxyOutput(regOutput) {
+  const text = String(regOutput || '');
+  if (!text.trim()) return null;
+  const enableMatch = text.match(/^\s*ProxyEnable\s+REG_DWORD\s+(0x[0-9a-f]+|\d+)\s*$/im);
+  if (!enableMatch) return null;
+  const enabled = Number.parseInt(enableMatch[1], 0);
+  if (!Number.isFinite(enabled) || enabled <= 0) return null;
+  const serverMatch = text.match(/^\s*ProxyServer\s+REG_(?:SZ|EXPAND_SZ)\s+(.+?)\s*$/im);
+  if (!serverMatch) return null;
+  return parseWindowsProxyServer(serverMatch[1]);
+}
+
+function readWindowsSystemProxy({ platform = process.platform, execFileSyncFn = execFileSync } = {}) {
+  if (platform !== 'win32') return null;
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const regExe = path.join(systemRoot, 'System32', 'reg.exe');
+  try {
+    const out = execFileSyncFn(regExe, ['query', WINDOWS_INET_SETTINGS_REG_KEY], {
+      encoding: 'utf8',
+      timeout: 1500,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return parseWindowsRegProxyOutput(out);
+  } catch {
+    return null;
+  }
+}
+
+function applyScriptProxyEnv(
+  env,
+  { platform = process.platform, readSystemProxy = readWindowsSystemProxy } = {}
+) {
+  const rawUseEnvProxy = getEnvCaseInsensitive(env, 'NODE_USE_ENV_PROXY').toLowerCase();
+  if (rawUseEnvProxy === '0' || rawUseEnvProxy === 'false') {
+    return env;
+  }
+  const hasHttp = Boolean(getEnvCaseInsensitive(env, 'HTTP_PROXY'));
+  const hasHttps = Boolean(getEnvCaseInsensitive(env, 'HTTPS_PROXY'));
+  const hasAll = Boolean(getEnvCaseInsensitive(env, 'ALL_PROXY'));
+
+  if (hasHttp || hasHttps || hasAll) {
+    if ((hasHttp || hasHttps) && !rawUseEnvProxy) {
+      setEnvCanonical(env, 'NODE_USE_ENV_PROXY', '1');
+    }
+    ensureLoopbackNoProxy(env);
+    return env;
+  }
+
+  if (platform === 'win32') {
+    const sysProxy = readSystemProxy({ platform });
+    if (sysProxy && (sysProxy.httpProxy || sysProxy.httpsProxy)) {
+      if (sysProxy.httpProxy) setEnvCanonical(env, 'HTTP_PROXY', sysProxy.httpProxy);
+      if (sysProxy.httpsProxy) setEnvCanonical(env, 'HTTPS_PROXY', sysProxy.httpsProxy);
+      if (!rawUseEnvProxy) setEnvCanonical(env, 'NODE_USE_ENV_PROXY', '1');
+      ensureLoopbackNoProxy(env);
+    }
+  }
+  return env;
+}
+
+function scriptChildEnv(dataDir, { baseEnv = process.env, platform = process.platform, readSystemProxy = readWindowsSystemProxy } = {}) {
+  const env = { ...baseEnv };
   for (const key of Object.keys(env)) {
     if (key.toUpperCase().startsWith('ANTIGRAVITY_SIDECAR_')) delete env[key];
   }
+  applyScriptProxyEnv(env, { platform, readSystemProxy });
   return { ...env, PLUGIN_DATA: dataDir, AGY_CLAUDE_STUDIO_DATA_DIR: dataDir };
 }
 
@@ -472,5 +602,11 @@ module.exports = {
   upsertCustomScript,
   deleteCustomScript,
   resolveInvocation,
+  normalizeHttpProxyUrl,
+  parseWindowsProxyServer,
+  parseWindowsRegProxyOutput,
+  readWindowsSystemProxy,
+  applyScriptProxyEnv,
+  scriptChildEnv,
   runCustomScript,
 };
