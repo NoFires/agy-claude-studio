@@ -164,7 +164,7 @@ The full list of configuration keys, local data isolation details, and Clawd int
 - [Troubleshooting & FAQ](docs/troubleshooting.md)
 - [Architecture & Module Map](docs/ARCHITECTURE.md)
 - [Changelog](CHANGELOG.md)
-- [Contributing](CONTRIBUTING.md) · [AI Agent Guide](AGENTS.md)
+- [Contributing](CONTRIBUTING.md) · [Design Principles](docs/DESIGN_PRINCIPLES.md) · [AI Agent Guide](AGENTS.md)
 - [Security Policy](SECURITY.md)
 
 ## Development
@@ -185,4 +185,8 @@ Licensed under the [MIT License](LICENSE). Thanks to the open-source projects an
 - **Upstream base**: [0DNANCY/agy-claude-style](https://github.com/0DNANCY/agy-claude-style) (MIT)
 - **Design & early references**: [Nwflower/dsh-claude-style](https://github.com/Nwflower/dsh-claude-style), [SeredenFei/agy-claude-style](https://github.com/SeredenFei/agy-claude-style), [Gruu6y/agy-claude-style](https://github.com/Gruu6y/agy-claude-style), [MCRYII/antigravity-custom-themes](https://github.com/MCRYII/antigravity-custom-themes), [Microqian2th/dsh-codex-effort-slider](https://github.com/Microqian2th/dsh-codex-effort-slider)
 - **Companion plugin**: [yuhuan-dev/antigravity-usage-monitor](https://github.com/yuhuan-dev/antigravity-usage-monitor) (GPLv3, installed independently)
-- **Community PRs**: [@fexpopopoi](https://github.com/fexpopopoi) for Windows process-level proxy forwarding (PR #4)
+- **Community contributors**:
+  - [@fexpopopoi](https://github.com/fexpopopoi) — Windows process-level proxy environment forwarding ([#4](https://github.com/eosglyph/agy-claude-studio/pull/4))
+  - [@M1nt-Ch0c0](https://github.com/M1nt-Ch0c0) — Cold-start quota pool grouping and manual snapshot protection ([#18](https://github.com/eosglyph/agy-claude-studio/pull/18))
+  - [@M47E1](https://github.com/M47E1) — 5h / 7d concentric dual-ring quota HUD and top quota reset countdown ([#25](https://github.com/eosglyph/agy-claude-studio/pull/25), [#32](https://github.com/eosglyph/agy-claude-studio/pull/32))
+  - [@Illusion53](https://github.com/Illusion53) — Long-chat mascot running-signal fallback, persistent home usage, and opt-in history sync ([#30](https://github.com/eosglyph/agy-claude-studio/pull/30), [#31](https://github.com/eosglyph/agy-claude-studio/pull/31))

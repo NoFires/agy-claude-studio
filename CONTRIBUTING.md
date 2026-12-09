@@ -2,7 +2,7 @@
 
 感谢你对 **Claude Studio (`agy-claude-studio`)** 的关注与支持！无论是反馈 Bug、补充多语种词条、优化交互细节，还是提交新功能 PR，我们都非常欢迎。
 
-动手之前，请花 2 分钟浏览下方分支流程与代码红线，能让你的 PR 更快顺利合入。
+动手之前，请花 2 分钟浏览下方分支流程与代码红线（产品取舍与评审共识另见 [设计原则与维护共识](docs/DESIGN_PRINCIPLES.md)），能让你的 PR 更快顺利合入。
 
 ---
 
@@ -41,6 +41,8 @@ git push -u origin feat/your-change
 - **`perf:`** — 性能、内存或网络请求减负优化
 - **`i18n:`** — 漏翻词条、译文润色或第三方插件误翻保护请求
 - **`RFC:`** — 涉及较大架构调整或新交互范式的方案讨论（建议先讨论再动手，避免返工）
+
+提交功能或缺陷修复 PR 前，建议先创建或关联对应 Issue（使用 `Closes #<N>`），方便问题检索与版本归档；已收入 Backlog 或讨论过的 RFC 只代表留档，不构成排期承诺（更多协作共识见 [设计原则与维护共识](docs/DESIGN_PRINCIPLES.md)）。
 
 > [!CAUTION]
 > 如果你发现涉及本地 CDP、Sidecar HTTP、API Key 存储或本地文件操作的安全漏洞，**请勿公开开 Issue**，请按照 [SECURITY.md](SECURITY.md) 通过私密通道上报。
