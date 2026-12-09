@@ -610,24 +610,18 @@ test('Precise subtitle deduplication hides redundant .row-desc (preserving hover
   assert.ok(row('contextMenus').querySelector('.row-desc')?.textContent, 'contextMenus restores .row-desc when OFF');
   assert.ok(row('usageStatsEnabled').querySelector('.row-desc')?.textContent, 'usageStatsEnabled restores .row-desc when OFF');
 
-  // 4. sidebarExtensionsSection is moved from appearance into labs (gated by receivePrerelease)
+  // 4. sidebarExtensionsSection graduated to efficiency (unlocked) alongside headerExtensionsBar
   assert.equal(sectionsEl.querySelector('[data-group-id="appearance"] [data-row-key="sidebarExtensionsSection"]'), null);
   assert.equal(sectionsEl.querySelector('[data-group-id="labs"] [data-row-key="sidebarExtensionsSection"]'), null);
   assert.ok(sectionsEl.querySelector('[data-group-id="labs"] .labs-gate'), 'labs shows prerelease gate when receivePrerelease is false');
+  const effExtRow = sectionsEl.querySelector('[data-group-id="efficiency"] [data-row-key="sidebarExtensionsSection"]');
+  assert.ok(effExtRow, 'sidebarExtensionsSection renders unlocked inside efficiency');
+  const effCb = effExtRow.querySelector('input');
+  assert.equal(effCb.disabled, false, 'sidebarExtensionsSection switch is enabled');
+  assert.ok(sectionsEl.querySelector('[data-group-id="efficiency"] [data-row-key="headerExtensionsBar"]'), 'headerExtensionsBar renders inside efficiency');
+  assert.ok(sectionsEl.querySelector('[data-group-id="efficiency"] [data-row-key="stageCollapse"]'), 'stageCollapse renders inside efficiency');
 
   await ctx.saveOne('receivePrerelease', true);
   await flush();
-  const labsExtRow = sectionsEl.querySelector('[data-group-id="labs"] [data-row-key="sidebarExtensionsSection"]');
-  assert.ok(labsExtRow, 'sidebarExtensionsSection renders inside labs when receivePrerelease is true');
-  assert.equal(labsExtRow.querySelector('.row-name')?.textContent, '侧栏 DEMO');
-  assert.equal(labsExtRow.querySelector('.row-desc')?.textContent, '验证中功能，暂不对外开放');
-  assert.ok(labsExtRow.classList.contains('is-dimmed'), 'sidebar DEMO row is dimmed in labs');
-  const labsCb = labsExtRow.querySelector('input');
-  assert.equal(labsCb.checked, false, 'sidebar DEMO switch stays unchecked');
-  assert.equal(labsCb.disabled, true, 'sidebar DEMO switch is disabled');
-  const savesBefore = apiCalls.length;
-  labsCb.checked = true;
-  labsCb.fire('change');
-  await flush();
-  assert.equal(apiCalls.length, savesBefore, 'disabled sidebar DEMO switch ignores change events');
+  assert.ok(sectionsEl.querySelector('[data-group-id="labs"] .labs-empty'), 'labs shows empty state when no locked demos remain');
 });

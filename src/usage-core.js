@@ -2657,6 +2657,49 @@
     return { isDual: Boolean(outer && inner), outer, inner };
   }
 
+  function resolveQuotaCycle(quotaInfo, quotaCycleMode = 'auto') {
+    const mode = quotaCycleMode === 'weekly' || quotaCycleMode === '5h' ? quotaCycleMode : 'auto';
+    if (!quotaInfo) return { pct: null, cycle: mode, mode, b5hPct: null, bWeekPct: null };
+    const b5h =
+      quotaInfo.b5h && !quotaInfo.b5h.disabled && typeof quotaInfo.b5h.remainingPct === 'number'
+        ? quotaInfo.b5h
+        : null;
+    const bWeek =
+      quotaInfo.bWeek && !quotaInfo.bWeek.disabled && typeof quotaInfo.bWeek.remainingPct === 'number'
+        ? quotaInfo.bWeek
+        : null;
+    const b5hPct = b5h ? Math.max(0, Math.min(100, b5h.remainingPct)) : null;
+    const bWeekPct = bWeek ? Math.max(0, Math.min(100, bWeek.remainingPct)) : null;
+    const fallback =
+      typeof quotaInfo.effectiveRemainingPct === 'number'
+        ? Math.max(0, Math.min(100, quotaInfo.effectiveRemainingPct))
+        : null;
+
+    if (mode === 'weekly') {
+      const raw = bWeekPct !== null ? bWeekPct : fallback;
+      return { pct: raw, cycle: bWeekPct !== null ? 'weekly' : 'auto', mode, b5hPct, bWeekPct };
+    }
+    if (mode === '5h') {
+      const raw = b5hPct !== null ? b5hPct : bWeekPct !== null ? bWeekPct : fallback;
+      return { pct: raw, cycle: b5hPct !== null ? '5h' : bWeekPct !== null ? 'weekly' : 'auto', mode, b5hPct, bWeekPct };
+    }
+    if (fallback !== null) {
+      const cycle =
+        b5hPct !== null && bWeekPct !== null
+          ? b5hPct <= bWeekPct ? '5h' : 'weekly'
+          : b5hPct !== null ? '5h' : bWeekPct !== null ? 'weekly' : 'auto';
+      return { pct: fallback, cycle, mode, b5hPct, bWeekPct };
+    }
+    if (b5hPct !== null && bWeekPct !== null) {
+      return b5hPct <= bWeekPct
+        ? { pct: b5hPct, cycle: '5h', mode, b5hPct, bWeekPct }
+        : { pct: bWeekPct, cycle: 'weekly', mode, b5hPct, bWeekPct };
+    }
+    if (b5hPct !== null) return { pct: b5hPct, cycle: '5h', mode, b5hPct, bWeekPct };
+    if (bWeekPct !== null) return { pct: bWeekPct, cycle: 'weekly', mode, b5hPct, bWeekPct };
+    return { pct: null, cycle: 'auto', mode, b5hPct, bWeekPct };
+  }
+
   // Compute capacity telemetry for the bottom-right circular ring (.ag-cs-context-ring).
   // Supports 4 ringMode values: 'context' (remaining), 'context-used', 'quota' (remaining), 'quota-used'.
   function computeRingTelemetry({
@@ -2664,6 +2707,7 @@
     quotaInfo = null,
     draftTokens = 0,
     ringMode = 'context',
+    quotaCycleMode = 'auto',
     knownLimits = null,
   } = {}) {
     const maxTokens =
@@ -2678,10 +2722,8 @@
     const contextRemainingPct =
       maxTokens > 0 ? Math.max(0, Math.min(100, (remainingTokens / maxTokens) * 100)) : 100;
 
-    const quotaRemainingPct =
-      quotaInfo && typeof quotaInfo.effectiveRemainingPct === 'number'
-        ? Math.max(0, Math.min(100, quotaInfo.effectiveRemainingPct))
-        : null;
+    const resolvedQuota = resolveQuotaCycle(quotaInfo, quotaCycleMode);
+    const quotaRemainingPct = resolvedQuota.pct;
     const quotaUsedPct =
       quotaRemainingPct !== null ? Math.max(0, Math.min(100, 100 - quotaRemainingPct)) : null;
 
@@ -2715,6 +2757,10 @@
       contextRemainingPct,
       quotaRemainingPct,
       quotaUsedPct,
+      quotaCycle: resolvedQuota.cycle,
+      quotaCycleMode: resolvedQuota.mode,
+      quotaB5hPct: resolvedQuota.b5hPct,
+      quotaBWeekPct: resolvedQuota.bWeekPct,
       dualQuota: computeDualQuotaRings(quotaInfo, display),
     };
   }
@@ -2791,6 +2837,20 @@
     return lines.join('\n');
   }
 
+  function computeCacheTtlInfo(lastStepEpochMs, opts = {}, nowMs) {
+    const ts = Number(lastStepEpochMs);
+    const warnMin = Number(opts?.cacheWarnMin) > 0 ? Number(opts.cacheWarnMin) : 3;
+    const coldMin = Math.max(warnMin + 1, Number(opts?.cacheColdMin) > 0 ? Number(opts.cacheColdMin) : 4);
+    if (!Number.isFinite(ts) || ts <= 0) {
+      return { level: 'none', elapsedMs: 0, warnMin, coldMin };
+    }
+    const now = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Number(nowMs) : Date.now();
+    const elapsedMs = Math.max(0, now - ts);
+    if (elapsedMs >= coldMin * 60000) return { level: 'cold', elapsedMs, warnMin, coldMin };
+    if (elapsedMs >= warnMin * 60000) return { level: 'warn', elapsedMs, warnMin, coldMin };
+    return { level: 'hot', elapsedMs, warnMin, coldMin };
+  }
+
   return {
     isChatContextMessageKind,
     HOME_HEAT_WEEKS,
@@ -2839,7 +2899,9 @@
     normalizeQuotaData,
     getActiveQuotaInfo,
     computeDualQuotaRings,
+    resolveQuotaCycle,
     computeRingTelemetry,
+    computeCacheTtlInfo,
     buildTelemetryReport,
   };
 });

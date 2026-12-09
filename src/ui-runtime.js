@@ -47,18 +47,18 @@
         }
         localStorage.setItem(STORAGE_FILE_CFG_KEY, baseJson);
         localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(merged));
-        return { ...base, ...merged, sidebarExtensionsSection: false };
+        return { ...base, ...merged };
       }
       if (!prevBaseJson) localStorage.setItem(STORAGE_FILE_CFG_KEY, baseJson);
-      return { ...base, ...saved, sidebarExtensionsSection: false };
+      return { ...base, ...saved };
     } catch {
-      return { ...base, sidebarExtensionsSection: false };
+      return { ...base };
     }
   }
 
   function isAllFeaturesDisabled(cfg) {
     // Child settings (ripple, placeholder, page translation, translation depth, effort accent, HUD children under
-    // usageStatsEnabled, compact preset/text and pinned IDs) and locked Labs demos (sidebarExtensionsSection)
+    // usageStatsEnabled, compact preset/text, pinned IDs, sidebarExtensionsExpanded and stagePromptInjection)
     // have no independent renderer lifecycle when their parent toggle is off. Schema/launcher/channel/polling
     // settings alone likewise need no renderer hooks.
     return cfg.language === 'en' && cfg.palette === 'host' && cfg.homeLayout === 'off' &&
@@ -66,6 +66,8 @@
       cfg.pinRightPane === 'off' && cfg.effortSliderStyle === 'off' &&
       cfg.compactChatLayout !== true && cfg.windowUnreadBadge !== true &&
       cfg.sidebarPolish !== true && cfg.sidebarEmptyCollapse !== true &&
+      cfg.sidebarExtensionsSection !== true && cfg.headerExtensionsBar !== true &&
+      cfg.stageCollapse !== true &&
       ['glassEffect', 'composerRestyle', 'workedForSummary', 'usageStatsEnabled', 'smoothCaret',
         'sidebarRestyle', 'sidebarCompact', 'compactEnhance', 'periodicSelector', 'orchestratorSwitch',
         'fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu',
@@ -80,19 +82,19 @@
     globalThis[Symbol.for('ag-cs.window-unread-cleanup')]?.();
     try { globalThis[Symbol.for('ag-cs.dock-width-cleanup')]?.(); } catch {}
     const attrs = `
-      data-ag-cs-bot-key data-ag-cs-cache-key data-ag-cs-caret-host data-ag-cs-caret-typing
+      data-ag-cs-bot-key data-ag-cs-cache-key data-ag-cs-cache-ttl data-ag-cs-caret-host data-ag-cs-caret-typing
       data-ag-cs-caret-visible data-ag-cs-cjk data-ag-cs-composer data-ag-cs-convo-crab data-ag-cs-crab-anchor
       data-ag-cs-crab-lifted data-ag-cs-crab-tucked data-ag-cs-dock-aux-max data-ag-cs-dock-dragging
       data-ag-cs-dock-hidden data-ag-cs-dock-inset data-ag-cs-dock-open data-ag-cs-dock-solo
       data-ag-cs-docked-slot data-ag-cs-effort data-ag-cs-effort-accent data-ag-cs-effort-slider
-      data-ag-cs-fork data-ag-cs-fork-tip-owned data-ag-cs-forked data-ag-cs-forked-title
+      data-ag-cs-footer-layout data-ag-cs-ring-order data-ag-cs-fork data-ag-cs-fork-tip-owned data-ag-cs-forked data-ag-cs-forked-title
       data-ag-cs-fx-glass data-ag-cs-fx-glow data-ag-cs-fx-media data-ag-cs-fx-scrollbar data-ag-cs-fx-terminal
       data-ag-cs-fx-voice data-ag-cs-gemini-loader data-ag-cs-gemini-loader-host data-ag-cs-glass
       data-ag-cs-glass-search data-ag-cs-has-effort data-ag-cs-has-glyph data-ag-cs-has-hud-widgets
       data-ag-cs-has-periodic data-ag-cs-has-pin data-ag-cs-hint-kind data-ag-cs-home data-ag-cs-home-crab-tips
       data-ag-cs-home-ripple data-ag-cs-home-sheet data-ag-cs-host-theme data-ag-cs-hud-compact
       data-ag-cs-i18n-ignore data-ag-cs-in-home data-ag-cs-inline-model-wrap data-ag-cs-lang
-      data-ag-cs-logo-ink data-ag-cs-native-quiet data-ag-cs-native-ctx-pct data-ag-cs-native-ctx-level data-ag-cs-native-ctx-ring data-ag-cs-quota-ring-style data-ag-cs-palette data-ag-cs-periodic
+      data-ag-cs-logo-ink data-ag-cs-native-quiet data-ag-cs-native-ctx-pct data-ag-cs-native-ctx-level data-ag-cs-native-ctx-ring data-ag-cs-orch-prefix-hidden data-ag-cs-quota-ring-style data-ag-cs-palette data-ag-cs-periodic
       data-ag-cs-periodic-open data-ag-cs-pin-sidecar data-ag-cs-placeholder data-ag-cs-pt-key
       data-ag-cs-queued data-ag-cs-quota-actions data-ag-cs-quota-banner data-ag-cs-quota-body
       data-ag-cs-quota-chat-card data-ag-cs-quota-close data-ag-cs-quota-head data-ag-cs-quota-head-has-close
@@ -135,7 +137,7 @@
       strip(el);
       // React owns the slot's inline style. Only the parent holds our overlay variables.
       if (el.getAttribute?.('data-testid') === 'sidecar-iframe-slot') return;
-      for (const prop of ['--ag-cs-rim-color', '--ag-cs-crab-lift', '--ag-cs-effort-cut',
+      for (const prop of ['--ag-cs-rim-color', '--ag-cs-crab-lift', '--ag-cs-effort-cut', '--ag-cs-snow-top',
         '--ag-cs-dock-w', '--ag-cs-dock-solo-pr', '--ag-cs-dock-inset-top', '--ag-cs-split-w',
         '--ag-cs-dock-slot-left', '--ag-cs-dock-slot-top', '--ag-cs-dock-slot-width', '--ag-cs-dock-slot-height',
         '--ag-cs-sidebar-glass-alpha', '--ag-cs-sidebar-glass-filter']) {
@@ -151,7 +153,8 @@
     }
     const nodes = document.querySelectorAll(`
       style#ag-cs-aurora-theme-css, style#ag-token-hud-style, .ag-cs-pinned-dock, .ag-cs-dock-toolbar-btn,
-      .ag-cs-sidebar-extensions, .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-home-panel-seat,
+      .ag-cs-sidebar-extensions, .ag-cs-ext-menu-btn, .ag-cs-ext-popover, .ag-cs-stage-bar, .ag-cs-stage-badge, .ag-cs-stage-meta-inline, .ag-cs-orch-model-mirror,
+      .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-home-panel-seat,
       .ag-cs-ripple-host, .ag-cs-ripple-canvas, .ag-cs-crab, .ag-cs-inline-stats, .ag-cs-periodic-trigger,
       .ag-cs-orch-switch, .ag-cs-ps-backdrop, .ag-cs-ps-drawer, .ag-cs-context-ring, .ag-cs-um-ctx-proxy,
       .ag-cs-native-compact, .ag-cs-ctx-popover, .ag-cs-effort-popover, .ag-cs-smooth-caret, .ag-cs-compact-hint, .ag-cs-turn-bar,
@@ -269,7 +272,6 @@
       } else {
         try { cfg = { ...cfg, ...JSON.parse(localStorage.getItem(STORAGE_SETTINGS_KEY) || '{}') }; } catch {}
       }
-      cfg.sidebarExtensionsSection = false;
       reconcile();
     }
 
@@ -332,7 +334,9 @@
     getPinnedToolbarPlugins, hydrateToolbarPluginIcons, togglePinnedSidecarPlugin,
     toggleToolbarPluginPin, syncPluginsSubmenuPinButtons, findActiveTitlebarToolbar,
     teardownToolbarPinnedPlugins, syncToolbarPinnedPlugins, setPinnedDockCollapsed,
+    syncHeaderExtensionsMenu, teardownHeaderExtensionsMenu, onHeaderExtensionsPointerDown, onHeaderExtensionsEscape,
     syncLeftSidebar, teardownLeftSidebar, onEmptyProjectClick,
+    syncStageCollapse, teardownStageCollapse, onStageCollapseClick,
     syncPinnedStudioDock, syncStudioActivityDomHint, syncComposers, teardownNativeContext, SETTINGS_SEC_ID, teardownPageTranslate,
     syncPluginDetailTranslateButton, pendingThoughtTranslates, createThoughtCancelledError,
     isThoughtTranslateEnabled, handleThoughtTriggerClick, teardownThoughtAutoExpand,
@@ -572,12 +576,14 @@
     syncQuotaAutoRetry();
     syncStreamStepVisuals();
     syncWorkedForSummaries();
+    syncStageCollapse?.();
     syncComposers(home);
     // A composer or its top bar may disappear in this very sync.
     closeDetachedHudOverlays();
     syncPinnedStudioDock();
     syncStudioActivityDomHint();
     syncToolbarPinnedPlugins();
+    syncHeaderExtensionsMenu?.();
     syncPluginsSubmenuPinButtons();
     syncPluginDetailTranslateButton();
     syncThoughtTranslateButtons();
@@ -742,6 +748,7 @@
     if (runtime.openFileMenu && !nodeContains(runtime.openFileMenu, ev.target)) {
       closeFileLinkMenu();
     }
+    onHeaderExtensionsPointerDown?.(ev);
     const interceptedModelBtn = findInterceptedModelTrigger(ev);
     if (interceptedModelBtn) {
       ev.stopPropagation();
@@ -797,6 +804,7 @@
 
   function onDocClick(ev) {
     if (onEmptyProjectClick(ev)) return;
+    onStageCollapseClick?.(ev);
     handleThoughtTriggerClick(ev);
     const effortBadge = findClickedEffortBadge(ev);
     if (effortBadge) {
@@ -899,6 +907,7 @@
       if (runtime.openPopover) closeContextPopover();
       if (runtime.openEffortPop) closeEffortPopover();
       if (runtime.openFileMenu) closeFileLinkMenu();
+      onHeaderExtensionsEscape?.();
       return;
     }
     if (
@@ -1252,6 +1261,7 @@
         dockSyncQueued = false;
         syncPinnedStudioDock();
         syncToolbarPinnedPlugins();
+        syncHeaderExtensionsMenu?.();
         if (cfg.sidebarExtensionsSection) syncLeftSidebar();
       });
     } else {
@@ -1261,6 +1271,7 @@
         dockSyncQueued = false;
         syncPinnedStudioDock();
         syncToolbarPinnedPlugins();
+        syncHeaderExtensionsMenu?.();
         if (cfg.sidebarExtensionsSection) syncLeftSidebar();
       }, 50);
     }
@@ -1622,6 +1633,7 @@
         scheduleSync();
       } else {
         if (cfg.sidebarPolish || cfg.sidebarEmptyCollapse || cfg.sidebarExtensionsSection) syncLeftSidebar();
+        if (cfg.headerExtensionsBar === true) syncHeaderExtensionsMenu?.();
         if (
           (runtime.toolbarPinGroupEl && runtime.toolbarPinGroupEl.isConnected) ||
           (getPinnedToolbarPlugins().length > 0 && findActiveTitlebarToolbar())
@@ -1788,6 +1800,12 @@
     if (cfg.toolbarPluginPin === false && typeof teardownToolbarPinnedPlugins === 'function') {
       teardownToolbarPinnedPlugins();
     }
+    if (cfg.headerExtensionsBar !== true && typeof teardownHeaderExtensionsMenu === 'function') {
+      teardownHeaderExtensionsMenu();
+    }
+    if (cfg.stageCollapse !== true && typeof teardownStageCollapse === 'function') {
+      teardownStageCollapse();
+    }
     if (cfg.conversationFork === false && typeof teardownConversationFork === 'function') {
       teardownConversationFork();
     }
@@ -1806,7 +1824,9 @@
     for (const fn of [
       teardownPinnedStudioDock,
       teardownToolbarPinnedPlugins,
+      teardownHeaderExtensionsMenu,
       teardownLeftSidebar,
+      teardownStageCollapse,
       closePeriodicSelector,
       closeContextPopover,
       hideQuotaTip,

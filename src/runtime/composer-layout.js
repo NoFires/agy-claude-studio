@@ -290,6 +290,45 @@
       // 0. Fix Queued-Message, Takeover Q&A Card, Side-Question, and Running-Tasks overlap with Clawd Mascot
       syncCrabClearance(card, inputBox, runtime.cfg.mascot === 'crab' && card === primaryCard);
 
+      // 0b. Align v2.38 seasonal snow ridge with Tier-1 input box when Home toolbar / banner sits above .surface-composer-card
+      const compEl = card.parentElement;
+      if (compEl && compEl.children) {
+        let snowOverlay = null;
+        for (const ch of compEl.children) {
+          if (ch?.getAttribute?.('data-testid') === 'holiday-snow-overlay') {
+            snowOverlay = ch;
+            break;
+          }
+        }
+        if (snowOverlay && snowOverlay.style) {
+          if (runtime.cfg.composerRestyle === false || card.previousElementSibling === snowOverlay) {
+            if (snowOverlay.style.getPropertyValue?.('--ag-cs-snow-top')) {
+              snowOverlay.style.removeProperty('--ag-cs-snow-top');
+            }
+          } else {
+            const topPx = typeof card.offsetTop === 'number' && card.offsetTop > 0 ? Math.round(card.offsetTop) : 0;
+            const nextVal = topPx > 0 ? `${topPx}px` : '';
+            const curVal = snowOverlay.style.getPropertyValue?.('--ag-cs-snow-top') || '';
+            if (nextVal !== curVal) {
+              if (nextVal) snowOverlay.style.setProperty('--ag-cs-snow-top', nextVal);
+              else snowOverlay.style.removeProperty('--ag-cs-snow-top');
+            }
+          }
+        }
+      }
+      if (runtime.cfg.composerRestyle !== false && !card._agCsFrostWoke && typeof requestAnimationFrame === 'function') {
+        const frostCanvas = card.querySelector?.('[data-testid="holiday-frost-overlay"] > canvas');
+        if (frostCanvas && frostCanvas.width === 300 && frostCanvas.height === 150 && card.style?.setProperty) {
+          card._agCsFrostWoke = true;
+          card.style.setProperty('gap', 'calc(var(--ag-cs-composer-gap, 6px) + 1px)', 'important');
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              if (card.isConnected) card.style.removeProperty('gap');
+            });
+          });
+        }
+      }
+
       // 1. Studio placeholder override via attribute + ::before
       const p = card.querySelector('div.relative.w-full p.pointer-events-none');
       if (p) {
@@ -493,6 +532,76 @@
     syncSmoothCaret(false);
   }
 
+  function resolveCacheLastStepEpochMs(data) {
+    if (!data || typeof data !== 'object') return 0;
+    const direct = Number(data.lastStepEpochMs || 0);
+    if (direct > 0) return direct;
+    const callSec = Number(data.lastCall?.createdAtSec || 0);
+    if (callSec > 0) return Math.round(callSec * 1000);
+    const cid = String(data.cascadeId || '');
+    if (cid && typeof runtime.findHostReduxStore === 'function') {
+      try {
+        const st = runtime.findHostReduxStore()?.getState?.();
+        const rawMod = st?.trajectorySummaries?.[cid]?.lastModifiedTime;
+        const sec = typeof usageCore?.tsSec === 'function' ? usageCore.tsSec(rawMod) : 0;
+        if (sec > 0) return Math.round(sec * 1000);
+      } catch {}
+    }
+    return 0;
+  }
+
+  function formatCacheTtlTooltip(ttl, lang) {
+    if (!ttl || ttl.level === 'none') return '';
+    const min = Math.floor(ttl.elapsedMs / 60000);
+    const sec = Math.floor((ttl.elapsedMs % 60000) / 1000);
+    const timeStr = min > 0 ? `${min}m${sec}s` : `${sec}s`;
+    if (lang === 'en') {
+      if (ttl.level === 'cold') return `Cache likely cold (${timeStr} >= ${ttl.coldMin}m)`;
+      if (ttl.level === 'warn') return `Cache expiring soon (${timeStr} >= ${ttl.warnMin}m)`;
+      return `Cache active (${timeStr})`;
+    }
+    if (lang === 'ja') {
+      if (ttl.level === 'cold') return `キャッシュ期限切れ見込み (${timeStr} >= ${ttl.coldMin}m)`;
+      if (ttl.level === 'warn') return `キャッシュ期限間近 (${timeStr} >= ${ttl.warnMin}m)`;
+      return `キャッシュ有効 (${timeStr})`;
+    }
+    if (lang === 'zh-TW' || lang === 'yue') {
+      if (ttl.level === 'cold') return `快取預計已冷卻 (${timeStr} >= ${ttl.coldMin}m)`;
+      if (ttl.level === 'warn') return `快取即將過期 (${timeStr} >= ${ttl.warnMin}m)`;
+      return `快取活躍 (${timeStr})`;
+    }
+    if (ttl.level === 'cold') return `缓存预计已冷却 (${timeStr} >= ${ttl.coldMin}m)`;
+    if (ttl.level === 'warn') return `缓存即将过期 (${timeStr} >= ${ttl.warnMin}m)`;
+    return `缓存活跃 (${timeStr})`;
+  }
+
+  function syncInlineCacheTtl(cacheEl, data, lang, nowMs = Date.now()) {
+    if (!cacheEl) return;
+    if (runtime.cfg.cacheTtlHint !== true) {
+      removeAttrIfPresent(cacheEl, 'data-ag-cs-cache-ttl');
+      removeAttrIfPresent(cacheEl, 'title');
+      return;
+    }
+    const hasActivity = Boolean(data && (data.calls > 0 || data.steps > 0));
+    const ts = hasActivity ? resolveCacheLastStepEpochMs(data) : 0;
+    let ttl;
+    if (hasActivity && data.isRunning) {
+      ttl = { level: 'hot', elapsedMs: ts > 0 ? Math.max(0, nowMs - ts) : 0, warnMin: 3, coldMin: 4 };
+    } else if (ts > 0 && typeof usageCore?.computeCacheTtlInfo === 'function') {
+      ttl = usageCore.computeCacheTtlInfo(ts, { cacheWarnMin: 3, cacheColdMin: 4 }, nowMs);
+    } else {
+      ttl = { level: 'none', elapsedMs: 0, warnMin: 3, coldMin: 4 };
+    }
+    if (ttl.level === 'none') {
+      removeAttrIfPresent(cacheEl, 'data-ag-cs-cache-ttl');
+      removeAttrIfPresent(cacheEl, 'title');
+      return;
+    }
+    setAttrIfChanged(cacheEl, 'data-ag-cs-cache-ttl', ttl.level);
+    const tip = formatCacheTtlTooltip(ttl, lang);
+    if (tip) setAttrIfChanged(cacheEl, 'title', tip);
+  }
+
   function updateFooterWidgets(card, footer, data, precomputedTelemetry = null) {
     const d = data || createEmptyConvoData('', getKnownMaxContextForCard(card, data));
     card._agCsLastData = d;
@@ -556,6 +665,16 @@
       if (totalEl && totalEl.textContent !== totalTxt) totalEl.textContent = totalTxt;
       if (cacheEl && cacheEl.textContent !== cacheTxt) cacheEl.textContent = cacheTxt;
     }
+    const liveCacheEl = statsBtn.querySelector('.ag-cs-stat-cache');
+    if (liveCacheEl) {
+      if (!liveCacheEl._agCsCacheTipBound && typeof liveCacheEl.addEventListener === 'function') {
+        liveCacheEl._agCsCacheTipBound = true;
+        liveCacheEl.addEventListener('mouseenter', () => {
+          if (!runtime.destroyed) syncInlineCacheTtl(liveCacheEl, card._agCsLastData || d, getLang(), Date.now());
+        });
+      }
+      syncInlineCacheTtl(liveCacheEl, d, lang, Date.now());
+    }
 
     if (resolveEffectiveRingMode(runtime.cfg.ringMode) === 'off') {
       if (ringBtn) ringBtn.remove();
@@ -567,29 +686,49 @@
 
     const pct = Math.max(0, Math.min(100, ring.pct));
     const ringDisplay = ring.display === 'used' ? 'used' : 'remaining';
-    const dual = ring.mode === 'quota' && ring.dualQuota?.isDual ? ring.dualQuota : null;
+    const cycleMode = ring.quotaCycleMode || runtime.cfg.quotaCycleMode || 'auto';
+    const ringStyle =
+      runtime.cfg?.quotaRingStyle === 'apple' ? 'apple' : runtime.cfg?.quotaRingStyle === 'single' ? 'single' : 'claude';
+    const dualData = ring.mode === 'quota' && ring.dualQuota?.isDual ? ring.dualQuota : null;
+    const dual = dualData && cycleMode === 'auto' && ringStyle !== 'single' ? dualData : null;
     const color = ring.color;
     const strokeColor = color === '#fbb315' ? 'var(--ag-cs-warn-fg, #b45309)' : color;
     const pctRound = ring.pctRound;
     const remStr = formatCompactK(ring.remainingTokens);
     const maxStr = formatCompactK(ring.maxTokens);
     const usedStr = formatCompactK(ring.usedTokens);
-    const ringTitle =
+    const baseRingTitle =
       typeof ui.ringTooltip === 'function'
-        ? ui.ringTooltip(remStr, maxStr, ring.contextRemainingPct.toFixed(1), usedStr, ring.contextUsedPct.toFixed(1), ring.quotaRemainingPct, ringDisplay, dual)
+        ? ui.ringTooltip(remStr, maxStr, ring.contextRemainingPct.toFixed(1), usedStr, ring.contextUsedPct.toFixed(1), ring.quotaRemainingPct, ringDisplay, cycleMode === 'auto' ? dualData : null)
         : ringDisplay === 'used'
         ? `Used ${usedStr} / ${maxStr} (${ring.contextUsedPct.toFixed(1)}%) · Remaining ${remStr} (${ring.contextRemainingPct.toFixed(1)}%)`
         : `Remaining ${remStr} / ${maxStr} (${ring.contextRemainingPct.toFixed(1)}%) · Used ${usedStr} (${ring.contextUsedPct.toFixed(1)}%)`;
+    const cycleSuffix = (() => {
+      if (ring.mode !== 'quota' || cycleMode === 'auto') return '';
+      const has5h = typeof ring.quotaB5hPct === 'number';
+      const hasWeek = typeof ring.quotaBWeekPct === 'number';
+      if (!has5h && !hasWeek) return '';
+      const fmtVal = (v) => (ringDisplay === 'used' ? `${(100 - v).toFixed(1)}%` : `${v.toFixed(1)}%`);
+      const parts = [];
+      if (has5h) parts.push(`5h ${fmtVal(ring.quotaB5hPct)}`);
+      const weekLbl = lang === 'en' ? 'Weekly' : lang === 'ja' ? '週' : lang === 'zh-TW' || lang === 'yue' ? '週' : '周';
+      if (hasWeek) parts.push(`${weekLbl} ${fmtVal(ring.quotaBWeekPct)}`);
+      const modeTag =
+        cycleMode === '5h'
+          ? (lang === 'en' ? '5h only' : lang === 'ja' ? '5h固定' : lang === 'zh-TW' || lang === 'yue' ? '僅 5h' : '仅 5h')
+          : (lang === 'en' ? 'Weekly only' : lang === 'ja' ? '週固定' : lang === 'zh-TW' || lang === 'yue' ? '僅週' : '仅周');
+      return lang === 'en' ? ` (${parts.join(' / ')} · ${modeTag})` : `（${parts.join(' / ')} · ${modeTag}）`;
+    })();
+    const ringTitle = `${baseRingTitle}${cycleSuffix}`;
     const lowCtxRingAttr =
       ring.mode === 'context' && (d.calls > 0 || ring.usedTokens > 0) && ring.contextRemainingPct <= 20
         ? ring.contextRemainingPct <= 10
           ? 'danger'
           : 'warn'
         : '';
-    const ringStyle = runtime.cfg?.quotaRingStyle === 'apple' ? 'apple' : 'claude';
     const graphicKey = dual
       ? `${dual.outer.pct}|${dual.outer.color}|${dual.inner.pct}|${dual.inner.color}|${pctRound}|${ringStyle}`
-      : `${pct}|${strokeColor}`;
+      : `${pct}|${strokeColor}|${ringStyle}`;
     const ringKey = `${ring.mode}|${ringDisplay}|${lowCtxRingAttr}|${graphicKey}|${ringTitle}`;
 
     if (!ringBtn) {

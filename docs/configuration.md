@@ -47,7 +47,9 @@ The **Main conversations only** push setting (`suppressChildNotifications` in `n
 | `sidebarRestyle` | `boolean` | `true` | 侧边栏重塑与视觉统一 / Claude-style sidebar restyling |
 | `sidebarPolish` | `boolean` | `false` | 项目树导引线、高亮当前对话所属项目 / Project guides and active project highlight |
 | `sidebarEmptyCollapse` | `boolean` | `false` | 启用后空项目占位行默认折叠，点击标题展开 / Hide empty project placeholders until the heading is clicked |
-| `sidebarExtensionsSection` | `boolean` | `false` | 侧栏 DEMO（验证中功能，控制室中暂置灰不对外开放） / Sidebar Demo (under validation; disabled in Studio UI) |
+| `sidebarExtensionsSection` | `boolean` | `false` | 左侧导航下方可折叠「扩展」快捷 Dock（支持 ★ 收藏常驻与主面板/右侧栏双入口） / Collapsible left-sidebar Extensions dock with ★ pins and Main/Side pane launch |
+| `sidebarExtensionsExpanded` | `boolean` | `false` | 左侧「扩展」快捷区展开状态（收起时仍展示 ★ 已收藏项） / Expanded state of left-sidebar Extensions dock (pinned items stay visible when collapsed) |
+| `pinnedSidebarExtensions` | `string[]` | `[]` | *(由左侧扩展区 ★ 按钮管理)* 收起时仍常驻显示的侧栏扩展 ID（最多 12 项） / Pinned left-sidebar extension IDs (max 12) |
 | `sidebarCompact` | `boolean` | `true` | 侧边栏紧凑行距 / Compact sidebar spacing |
 | `composerRestyle` | `boolean` | `true` | 极简输入框重塑（关闭时完全隔离原生布局） / Minimalist composer (`false` isolates stock layout) |
 | `placeholderStyle` | `'studio'` \| `'host'` | `'studio'` | 输入框占位引导文案风格 / Composer placeholder style |
@@ -60,8 +62,10 @@ The **Main conversations only** push setting (`suppressChildNotifications` in `n
 | --- | --- | --- | --- |
 | `stepTimelineStyle` | `'card'` \| `'guide'` \| `'off'` | `'card'` | 消息流思考与工具步骤视觉风格（卡片 / 导引线 / 原生） / Stream step visual style |
 | `workedForSummary` | `boolean` | `true` | 原生「已运行」折叠头右侧显示进度/工具/思考统计摘要 / Summary counts beside collapsed Worked-for header |
+| `stageCollapse` | `boolean` | `false` | 原生阶段汇报流式展开与完成后自动折叠（待审批步骤不自动收起，可选开启） / Stream stage updates inline while running and auto-collapse on completion (opt-in) |
+| `stagePromptInjection` | `boolean` | `false` | *(需开启 `stageCollapse`)* 向请求附带简洁阶段汇报指令（可选，默认关闭） / Optionally append concise stage progress update prompt section |
 | `conversationFork` | `boolean` | `true` | 消息级会话分支按钮与侧栏分支标记（宿主原生启用时自动退让） / Message-level conversation forking & badges |
-| `periodicSelector` | `boolean` | `true` | Gemini 4 元素周期表模型选择器 / Gemini 4 Periodic Table model picker |
+| `periodicSelector` | `boolean` | `true` | Gemini 4 元素周期表模型选择器 / Gemini 4 Periodic Table model selector |
 | `orchestratorSwitch` | `boolean` | `true` | 底栏编排模式（Orchestrator）快捷开关 / Composer Orchestrator quick switch |
 | `effortSliderStyle` | `'chatgpt'` \| `'claude'` \| `'off'` | `'chatgpt'` | 60fps 思考强度滑块（星云 / 5 行像素点阵 / 保留原生） / Effort slider style (`'off'` keeps native) |
 | `effortAccent` | `boolean` | `true` | 思考强度滑块色阶高亮 / Effort slider accent color scale |
@@ -84,12 +88,17 @@ The **Main conversations only** push setting (`suppressChildNotifications` in `n
 | --- | --- | --- | --- |
 | `pinRightPane` | `'studio'` \| `'off'` | `'studio'` | 将 Claude Studio 固定为最右侧独立第三栏 / Pin Claude Studio as independent far-right 3rd column |
 | `toolbarPluginPin` | `boolean` | `true` | 允许在 `⋮ → 插件` 中钉选任意 UI 侧栏插件至对话顶栏 / Allow pinning UI sidecar plugins to titlebar |
+| `headerExtensionsBar` | `boolean` | `false` | 在对话右上角显示独立 `[🧩]` 扩展快捷下拉菜单（左键切侧栏/主面板/★收藏，右键收起侧面板，可选开启） / Standalone top-right 🧩 Extensions dropdown menu (opt-in) |
 | `pinnedToolbarPlugins` | `string[]` | `['agy-claude-studio/studio', 'swarm/swarm_board']` | *(由 `⋮ → 插件` `📌` 管理)* 钉选在顶栏 `⋮` 左侧的插件 ID（最多 12 项） / Pinned titlebar plugin IDs |
 | `usageStatsEnabled` | `boolean` | `true` | 内置用量统计总开关（关闭时不覆盖子项偏好） / Master toggle for built-in usage HUD |
 | `inlineStats` | `boolean` | `true` | *(需开启总开关)* 底栏精简统计 / Inline composer usage stats |
+| `footerLayout` | `'compact'` \| `'centered'` | `'compact'` | *(需开启底栏统计)* 底栏排布：`compact`（紧凑右对齐）或 `centered`（权限左移、统计居中、编排置于模型左侧） / Composer footer layout (`compact` or `centered` stats) |
+| `cacheTtlHint` | `boolean` | `false` | *(需开启底栏统计)* 按距上次步骤耗时为底栏缓存率着色（活跃绿 `<3m` / 临期黄 `3–4m` / 冷却红 `≥4m`，可选开启） / Color-code footer cache hit rate by idle TTL (opt-in) |
 | `ringMode` | `'quota'` \| `'quota-used'` \| `'context'` \| `'context-used'` \| `'off'` | `'quota'` | *(需开启总开关)* 右下角圆环指标（支持 5h/7d 双窗口配额或上下文） / Studio ring metric |
-| `quotaRingStyle` | `'claude'` \| `'apple'` | `'claude'` | 双环配额样式：`claude`（18px 暖调精修）或 `apple`（22px 经典活力青蓝） / Dual quota ring style (`claude` 18px warm or `apple` 22px vivid) |
+| `quotaCycleMode` | `'auto'` \| `'5h'` \| `'weekly'` | `'auto'` | *(配额圆环模式下)* 自动较低双环，或仅锁定 5 小时 / 周额度单环 / Quota ring cycle focus (`auto` dual, `5h`, or `weekly`) |
+| `quotaRingStyle` | `'claude'` \| `'apple'` \| `'single'` | `'claude'` | 配额圆环样式：`claude`（18px 暖调双环）、`apple`（22px 活力青蓝双环）或 `single`（14px 极简单圆环） / Quota ring style (`claude` 18px warm dual, `apple` 22px vivid dual, or `single` 14px single ring) |
 | `nativeContextRing` | `'auto'` \| `'hide'` | `'auto'` | Studio 圆环启用时是否并排显示宿主原生圆环 / Show the native context ring alongside the Studio quota or context ring |
+| `ringOrder` | `'native-left'` \| `'studio-left'` | `'native-left'` | *(双圆环并排时)* 互换原生上下文环与 Studio 配额环左右顺序：`native-left`（上下文在左）或 `studio-left`（配额在左） / Swap dual-ring order (`native-left` or `studio-left`) |
 | `turnBadges` | `boolean` | `true` | *(需开启总开关)* 对话轮次 `#T` 徽章 / Conversation turn badges |
 | `hudTopBar` | `boolean` | `true` | *(需开启总开关)* 顶部精简上下文/配额状态条 / Top HUD bar |
 | `hudTopBarMode` | `'remaining'` \| `'used'` | `'remaining'` | 顶部 HUD 百分比展示口径（剩余 / 已用） / Top HUD percentage mode |

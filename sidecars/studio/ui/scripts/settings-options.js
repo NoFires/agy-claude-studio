@@ -21,10 +21,15 @@
       'sidebarGlassOpacity',
       'placeholderStyle',
       'effortAccent',
+      'stagePromptInjection',
       'compactPreset',
+      'footerLayout',
+      'cacheTtlHint',
       'ringMode',
+      'quotaCycleMode',
       'quotaRingStyle',
       'nativeContextRing',
+      'ringOrder',
       'hudTopBarMode',
       'hudTopBarQuota',
       'hudTopBarQuotaLabel',
@@ -35,18 +40,31 @@
       if (key === 'sidebarGlassOpacity') return cfg?.glassEffect === false;
       if (key === 'placeholderStyle') return cfg?.composerRestyle === false;
       if (key === 'effortAccent') return cfg?.effortSliderStyle !== 'claude';
+      if (key === 'stagePromptInjection') return cfg?.stageCollapse !== true;
       if (key === 'compactPreset') return cfg?.compactEnhance === false;
       if (key === 'pluginPageTranslate') return cfg?.language === 'en';
       if (HUD_CHILD_KEYS.has(key) && !isUsageStatsOn(cfg)) return true;
-      if (key === 'ringMode') return cfg?.inlineStats === false;
-      if (key === 'quotaRingStyle') {
+      if (key === 'footerLayout' || key === 'cacheTtlHint' || key === 'ringMode') return cfg?.inlineStats === false;
+      if (key === 'quotaCycleMode') {
         const effRing = cfg?.ringMode || 'quota';
         return cfg?.inlineStats === false
           || (effRing !== 'quota' && effRing !== 'quota-used');
       }
+      if (key === 'quotaRingStyle') {
+        const effRing = cfg?.ringMode || 'quota';
+        return cfg?.inlineStats === false
+          || (effRing !== 'quota' && effRing !== 'quota-used')
+          || (cfg?.quotaCycleMode && cfg.quotaCycleMode !== 'auto');
+      }
       if (key === 'nativeContextRing') {
         return cfg?.inlineStats === false
           || cfg?.ringMode === 'off';
+      }
+      if (key === 'ringOrder') {
+        return cfg?.inlineStats === false
+          || cfg?.ringMode === 'off'
+          || cfg?.nativeContextRing === 'hide'
+          || cfg?.nativeContextRing === false;
       }
       if (key === 'hudTopBarMode' || key === 'hudTopBarQuota') return cfg?.hudTopBar !== true;
       if (key === 'hudTopBarQuotaLabel') return cfg?.hudTopBar !== true || cfg?.hudTopBarQuota === false;
@@ -55,19 +73,29 @@
     }
 
     function isRowDimmed(key, cfg) {
-      if (key === 'sidebarExtensionsSection') return true;
       if (key === 'sidebarGlassOpacity' && cfg?.glassEffect === false) return true;
       if (key === 'placeholderStyle' && cfg?.composerRestyle === false) return true;
       if (key === 'homeRipple' && cfg?.homeLayout === 'off') return true;
       if (key === 'pluginPageTranslate' && cfg?.language === 'en') return true;
       if (key === 'effortAccent' && cfg.effortSliderStyle !== 'claude') return true;
+      if (key === 'stagePromptInjection' && cfg?.stageCollapse !== true) return true;
       if (key === 'compactPreset' && cfg.compactEnhance === false) return true;
       if (HUD_CHILD_KEYS.has(key) && !isUsageStatsOn(cfg)) return true;
-      if (key === 'ringMode' && cfg.inlineStats === false) return true;
+      if ((key === 'footerLayout' || key === 'cacheTtlHint' || key === 'ringMode') && cfg.inlineStats === false) return true;
+      if (
+        key === 'quotaCycleMode' &&
+        (cfg.inlineStats === false ||
+          ((cfg.ringMode || 'quota') !== 'quota' && (cfg.ringMode || 'quota') !== 'quota-used'))
+      ) return true;
       if (
         key === 'quotaRingStyle' &&
         (cfg.inlineStats === false ||
-          ((cfg.ringMode || 'quota') !== 'quota' && (cfg.ringMode || 'quota') !== 'quota-used'))
+          ((cfg.ringMode || 'quota') !== 'quota' && (cfg.ringMode || 'quota') !== 'quota-used') ||
+          (cfg.quotaCycleMode && cfg.quotaCycleMode !== 'auto'))
+      ) return true;
+      if (
+        key === 'ringOrder' &&
+        (cfg.inlineStats === false || cfg.ringMode === 'off' || cfg.nativeContextRing === 'hide' || cfg.nativeContextRing === false)
       ) return true;
       if (
         key === 'nativeContextRing' &&
@@ -128,8 +156,11 @@
         const flags = [
           cfg.stepTimelineStyle !== 'off',
           cfg.workedForSummary !== false,
+          cfg.stageCollapse === true,
           cfg.orchestratorSwitch !== false,
           cfg.toolbarPluginPin !== false,
+          cfg.headerExtensionsBar === true,
+          cfg.sidebarExtensionsSection === true,
           isAnyContextMenuOn(cfg),
           cfg.compactChatLayout === true,
           cfg.windowUnreadBadge === true,

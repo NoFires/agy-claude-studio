@@ -98,7 +98,7 @@
       const ringMode = ['quota', 'quota-used', 'context', 'context-used', 'off'].includes(cfg?.ringMode) ? cfg.ringMode : 'quota';
       const parts = [subT.ringModeShort?.[ringMode] || getOptionLabel(t.items, 'ringMode', ringMode)];
       if (ringMode === 'quota' || ringMode === 'quota-used') {
-        const qStyle = cfg?.quotaRingStyle === 'apple' ? 'apple' : 'claude';
+        const qStyle = cfg?.quotaRingStyle === 'apple' ? 'apple' : cfg?.quotaRingStyle === 'single' ? 'single' : 'claude';
         parts.push(subT.quotaStyleShort?.[qStyle] || getOptionLabel(t.items, 'quotaRingStyle', qStyle));
       }
       if (ringMode !== 'off' && cfg?.nativeContextRing !== 'hide' && cfg?.nativeContextRing !== false) {
@@ -163,7 +163,6 @@
       if (key === 'mascot') return cfg[key] === 'crab';
       if (key === 'pinRightPane') return getEffectivePinRightPane(cfg) === 'studio';
       if (key === 'nativeContextRing') return cfg[key] !== 'hide' && cfg[key] !== false;
-      if (key === 'sidebarExtensionsSection') return false;
       if (key === 'usageStatsEnabled') return statsOn;
       return Boolean(cfg[key]);
     }
@@ -171,12 +170,15 @@
     function getSelectCurrentValue(key, cfg) {
       if (key === 'compactPreset') return cfg.compactPreset || 'clean';
       if (key === 'stepTimelineStyle') return cfg.stepTimelineStyle || 'card';
+      if (key === 'footerLayout') return cfg.footerLayout === 'centered' ? 'centered' : 'compact';
+      if (key === 'ringOrder') return cfg.ringOrder === 'studio-left' ? 'studio-left' : 'native-left';
+      if (key === 'quotaCycleMode') return ['auto', '5h', 'weekly'].includes(cfg.quotaCycleMode) ? cfg.quotaCycleMode : 'auto';
       if (key === 'hudTopBarMode') return cfg.hudTopBarMode || 'remaining';
       if (key === 'hudTopBarQuotaLabel') return cfg.hudTopBarQuotaLabel === 'reset' ? 'reset' : 'window';
       if (key === 'ringMode') {
         return ['quota', 'quota-used', 'context', 'context-used', 'off'].includes(cfg.ringMode) ? cfg.ringMode : 'quota';
       }
-      if (key === 'quotaRingStyle') return cfg.quotaRingStyle === 'apple' ? 'apple' : 'claude';
+      if (key === 'quotaRingStyle') return ['claude', 'apple', 'single'].includes(cfg.quotaRingStyle) ? cfg.quotaRingStyle : 'claude';
       return cfg[key];
     }
 
@@ -866,10 +868,29 @@
             continue;
           }
 
+          if (key === 'stageCollapse') {
+            consumedKeys.add('stagePromptInjection');
+            const mainRow = buildStandardRow('stageCollapse', cfg, t, statsOn);
+            if (cfg.stageCollapse === true) {
+              const cluster = createClusterWrapper('stageCollapse');
+              if (mainRow) cluster.appendChild(mainRow);
+              const promptRow = buildStandardRow('stagePromptInjection', cfg, t, statsOn, { attached: true, smallSwitch: true });
+              if (promptRow) cluster.appendChild(promptRow);
+              body.appendChild(cluster);
+            } else if (mainRow) {
+              body.appendChild(mainRow);
+            }
+            continue;
+          }
+
           if (key === 'inlineStats') {
+            consumedKeys.add('footerLayout');
+            consumedKeys.add('cacheTtlHint');
             consumedKeys.add('ringMode');
+            consumedKeys.add('quotaCycleMode');
             consumedKeys.add('quotaRingStyle');
             consumedKeys.add('nativeContextRing');
+            consumedKeys.add('ringOrder');
             const mainRow = buildStandardRow('inlineStats', cfg, t, statsOn);
             if (cfg.inlineStats !== false) {
               const isOpen = expandedClusters.has('inlineStats');
@@ -894,8 +915,16 @@
               if (isOpen) {
                 const drawer = document.createElement('div');
                 drawer.className = 'cluster-drawer';
+                const footerLayoutRow = buildStandardRow('footerLayout', cfg, t, statsOn, { attached: true, segmented: true });
+                if (footerLayoutRow) drawer.appendChild(footerLayoutRow);
+                const cacheTtlRow = buildStandardRow('cacheTtlHint', cfg, t, statsOn, { attached: true, smallSwitch: true });
+                if (cacheTtlRow) drawer.appendChild(cacheTtlRow);
                 const ringRow = buildStandardRow('ringMode', cfg, t, statsOn, { attached: true });
                 if (ringRow) drawer.appendChild(ringRow);
+                if (!isRowCollapsedByParent('quotaCycleMode', cfg)) {
+                  const cycleRow = buildStandardRow('quotaCycleMode', cfg, t, statsOn, { attached: true, segmented: true });
+                  if (cycleRow) drawer.appendChild(cycleRow);
+                }
                 if (!isRowCollapsedByParent('quotaRingStyle', cfg)) {
                   const styleRow = buildStandardRow('quotaRingStyle', cfg, t, statsOn, { attached: true, segmented: true });
                   if (styleRow) drawer.appendChild(styleRow);
@@ -903,6 +932,10 @@
                 if (!isRowCollapsedByParent('nativeContextRing', cfg)) {
                   const nativeRow = buildStandardRow('nativeContextRing', cfg, t, statsOn, { attached: true, smallSwitch: true });
                   if (nativeRow) drawer.appendChild(nativeRow);
+                }
+                if (!isRowCollapsedByParent('ringOrder', cfg)) {
+                  const orderRow = buildStandardRow('ringOrder', cfg, t, statsOn, { attached: true, segmented: true });
+                  if (orderRow) drawer.appendChild(orderRow);
                 }
                 cluster.appendChild(drawer);
               }

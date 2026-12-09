@@ -46,6 +46,11 @@ const ALL_OFF_CONFIG = {
   sidebarPolish: false,
   sidebarEmptyCollapse: false,
   sidebarExtensionsSection: false,
+  sidebarExtensionsExpanded: false,
+  pinnedSidebarExtensions: [],
+  headerExtensionsBar: false,
+  stageCollapse: false,
+  stagePromptInjection: false,
   sidebarCompact: false,
   placeholderStyle: 'host',
   compactEnhance: false,
@@ -558,8 +563,12 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     'compactChatLayout',
     'stepTimelineStyle',
     'workedForSummary',
+    'stageCollapse',
+    'stagePromptInjection',
     'orchestratorSwitch',
     'toolbarPluginPin',
+    'headerExtensionsBar',
+    'sidebarExtensionsSection',
     'fileLinkContextMenu',
     'imageContextMenu',
     'pluginCardContextMenu',
@@ -575,7 +584,7 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     'thoughtAutoTranslate',
     'thoughtAutoExpand',
   ]);
-  assert.deepEqual(byId.labs, ['sidebarExtensionsSection']);
+  assert.deepEqual(byId.labs, []);
   assert.equal(api.SUB_ROW_KEYS.size, 0, 'all dependent rows use flat full-width Claude style');
   assert.equal(api.isRowDimmed('compactPreset', { compactEnhance: false }), true);
   assert.equal(api.isRowDimmed('compactPreset', { compactEnhance: true }), false);
@@ -634,18 +643,18 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     '0/4 on',
     'homeRipple must not count when homeLayout is off',
   );
-  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/10 on');
+  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/13 on');
   for (const ctxKey of ['fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu']) {
     assert.equal(
       api.getGroupBadgeInfo('efficiency', { ...ALL_OFF_CONFIG, [ctxKey]: true }, t, false).text,
-      '1/10 on',
+      '1/13 on',
       `single enabled ${ctxKey} counts as 1 composite context menu item`,
     );
     const omitted = { ...ALL_OFF_CONFIG };
     delete omitted[ctxKey];
     assert.equal(
       api.getGroupBadgeInfo('efficiency', omitted, t, false).text,
-      '1/10 on',
+      '1/13 on',
       `omitted ${ctxKey} defaults ON and counts as 1 composite item`,
     );
   }
@@ -657,11 +666,11 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
       pluginCardContextMenu: true,
       fileTreeContextMenu: true,
     }, t, false).text,
-    '1/10 on',
+    '1/13 on',
     'all 4 enabled context menus count as 1 composite item',
   );
   assert.equal(api.getGroupBadgeInfo('thought', ALL_OFF_CONFIG, t, false).text, '0/2 on');
-  assert.equal(api.getGroupBadgeInfo('labs', ALL_OFF_CONFIG, t, false).text, '1');
+  assert.equal(api.getGroupBadgeInfo('labs', ALL_OFF_CONFIG, t, false).text, '0');
   for (const lang of ['zh-CN', 'zh-TW', 'yue', 'en', 'ja']) {
     const loc = api.TEXTS[lang];
     assert.ok(loc.grpThought, `${lang} must define grpThought`);
@@ -903,15 +912,8 @@ test('all-off owns no resources; the same controller can wake and sleep repeated
     assertIdle();
     assert.equal(dom.observerConstructions(), 0);
     assert.equal(host.hasAttribute('data-ag-cs-rim'), false);
-    // Locked Labs demo: stale sidebarExtensionsSection=true in file config or localStorage must stay dormant.
-    dom.sandbox.localStorage.setItem('agy_claude_style_settings_v1', JSON.stringify({ sidebarExtensionsSection: true }));
-    ctl.refreshConfig({ sidebarExtensionsSection: true });
-    assertIdle();
-    ctl.refreshConfig();
-    assertIdle();
-    dom.sandbox.localStorage.removeItem('agy_claude_style_settings_v1');
     for (const singleSwitch of [{ compactChatLayout: true }, { windowUnreadBadge: true }, { fileLinkContextMenu: true }, { imageContextMenu: true }, { pluginCardContextMenu: true }, { fileTreeContextMenu: true }, { conversationFork: true }, { glassEffect: true }, { usageStatsEnabled: true }, { quotaAutoRetry: true }, { thoughtTranslate: true },
-      { sidebarPolish: true }, { sidebarEmptyCollapse: true }]) {
+      { sidebarPolish: true }, { sidebarEmptyCollapse: true }, { sidebarExtensionsSection: true }, { headerExtensionsBar: true }, { stageCollapse: true }]) {
       ctl.refreshConfig(singleSwitch);
       const active = dom.resources();
       assert.ok(active.observers > 0 && active.timers > 0 && active.document >= 17 && active.window >= 3);
@@ -938,12 +940,13 @@ test('dormancy classification accounts for every default and config validator', 
   const b = RUNTIME.indexOf('\n  }', a) + 4;
   const disabled = vm.runInNewContext(`(${RUNTIME.slice(a, b)})`);
   const passive = ['configSchemaVersion', 'pollIntervalMs', 'autoRelaunchWithCdp', 'exitOnHostClose',
-    'sidebarGlassOpacity', 'homeRipple', 'placeholderStyle', 'effortAccent', 'sidebarExtensionsSection',
-    'inlineStats', 'ringMode', 'quotaRingStyle', 'nativeContextRing', 'turnBadges', 'hudTopBar', 'hudTopBarMode', 'hudTopBarQuota', 'hudTopBarQuotaLabel', 'hudBottomBar', 'hudRimProgress',
+    'sidebarGlassOpacity', 'homeRipple', 'placeholderStyle', 'effortAccent',
+    'sidebarExtensionsExpanded', 'pinnedSidebarExtensions', 'stagePromptInjection',
+    'inlineStats', 'footerLayout', 'cacheTtlHint', 'ringMode', 'quotaCycleMode', 'quotaRingStyle', 'nativeContextRing', 'ringOrder', 'turnBadges', 'hudTopBar', 'hudTopBarMode', 'hudTopBarQuota', 'hudTopBarQuotaLabel', 'hudBottomBar', 'hudRimProgress',
     'compactPreset', 'compactCustomText',
     'pluginPageTranslate', 'translationDepth', 'i18nIgnoreSelectors', 'pinnedToolbarPlugins', 'receivePrerelease',
     'thoughtAutoTranslate', 'thoughtAutoExpand'];
-  assert.equal(cdp.sanitizeConfig({ sidebarExtensionsSection: true }).sidebarExtensionsSection, false, 'Labs demo lock must clamp sidebarExtensionsSection to false');
+  assert.equal(cdp.sanitizeConfig({ sidebarExtensionsSection: true }).sidebarExtensionsSection, true, 'sidebarExtensionsSection is unlocked');
   for (const key of new Set([...Object.keys(cdp.DEFAULT_CONFIG), ...Object.keys(cdp.CONFIG_VALIDATORS)])) {
     const val = key === 'nativeContextRing' ? 'hide' : typeof cdp.DEFAULT_CONFIG[key] === 'boolean' ? true : cdp.DEFAULT_CONFIG[key];
     assert.equal(disabled({ ...ALL_OFF_CONFIG, [key]: val }), passive.includes(key), key);

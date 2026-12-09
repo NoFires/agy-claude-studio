@@ -927,7 +927,7 @@ test('Studio Settings groups and single-open accordion keep exactly one section 
   const subById = Object.fromEntries(api.GROUP_DEFS.map((g) => [g.id, g.subgroups || []]));
   assert.deepEqual(Array.from(byId.translation), ['language', 'translationDepth', 'pluginPageTranslate']);
   assert.deepEqual(Array.from(byId.thought), ['thoughtTranslate', 'thoughtAutoTranslate', 'thoughtAutoExpand']);
-  assert.deepEqual(Array.from(byId.labs), ['sidebarExtensionsSection']);
+  assert.deepEqual(Array.from(byId.labs), []);
   assert.deepEqual(Array.from(byId.basics), ['pinRightPane', 'palette', 'homeLayout', 'sidebarCompact']);
   assert.equal(byId.basics[0], 'pinRightPane', 'pinRightPane must be the first item in basics');
   assert.ok(!byId.telemetry.includes('pinRightPane'), 'pinRightPane must no longer be in telemetry');
@@ -944,7 +944,7 @@ test('Studio Settings groups and single-open accordion keep exactly one section 
     assert.ok(byId.appearance.includes(k), `${k} must be in appearance`);
     assert.ok(!byId.efficiency.includes(k), `${k} must no longer be in efficiency`);
   }
-  for (const k of ['stepTimelineStyle', 'workedForSummary', 'orchestratorSwitch', 'toolbarPluginPin', 'fileLinkContextMenu', 'quotaAutoRetry', 'compactEnhance', 'compactPreset']) {
+  for (const k of ['stepTimelineStyle', 'workedForSummary', 'stageCollapse', 'stagePromptInjection', 'orchestratorSwitch', 'toolbarPluginPin', 'headerExtensionsBar', 'sidebarExtensionsSection', 'fileLinkContextMenu', 'quotaAutoRetry', 'compactEnhance', 'compactPreset']) {
     assert.ok(byId.efficiency.includes(k), `${k} must be in efficiency`);
   }
   assert.deepEqual(

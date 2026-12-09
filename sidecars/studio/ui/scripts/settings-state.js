@@ -1,8 +1,12 @@
     const HUD_CHILD_KEYS = new Set([
       'inlineStats',
+      'footerLayout',
+      'cacheTtlHint',
       'ringMode',
+      'quotaCycleMode',
       'quotaRingStyle',
       'nativeContextRing',
+      'ringOrder',
       'turnBadges',
       'hudTopBar',
       'hudTopBarMode',
@@ -130,7 +134,7 @@
         id: 'efficiency',
         iconKey: 'efficiency',
         titleKey: 'grpEfficiency',
-        keys: ['compactChatLayout', 'stepTimelineStyle', 'workedForSummary', 'orchestratorSwitch', 'toolbarPluginPin', 'fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu', 'windowUnreadBadge', 'conversationFork', 'quotaAutoRetry', 'compactEnhance', 'compactPreset'],
+        keys: ['compactChatLayout', 'stepTimelineStyle', 'workedForSummary', 'stageCollapse', 'stagePromptInjection', 'orchestratorSwitch', 'toolbarPluginPin', 'headerExtensionsBar', 'sidebarExtensionsSection', 'fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu', 'windowUnreadBadge', 'conversationFork', 'quotaAutoRetry', 'compactEnhance', 'compactPreset'],
         subgroups: [
           { beforeKey: 'compactChatLayout', titleKey: 'subReadingClarity' },
           { beforeKey: 'orchestratorSwitch', titleKey: 'subWorkflowTools' },
@@ -146,7 +150,7 @@
         id: 'telemetry',
         iconKey: 'telemetry',
         titleKey: 'grpTelemetry',
-        keys: ['usageStatsEnabled', 'inlineStats', 'ringMode', 'quotaRingStyle', 'nativeContextRing', 'turnBadges', 'hudTopBar', 'hudTopBarMode', 'hudTopBarQuota', 'hudTopBarQuotaLabel', 'hudBottomBar', 'hudRimProgress'],
+        keys: ['usageStatsEnabled', 'inlineStats', 'footerLayout', 'cacheTtlHint', 'ringMode', 'quotaCycleMode', 'quotaRingStyle', 'nativeContextRing', 'ringOrder', 'turnBadges', 'hudTopBar', 'hudTopBarMode', 'hudTopBarQuota', 'hudTopBarQuotaLabel', 'hudBottomBar', 'hudRimProgress'],
       },
       {
         id: 'thought',
@@ -158,7 +162,7 @@
         id: 'labs',
         iconKey: 'labs',
         titleKey: 'grpLabs',
-        keys: ['sidebarExtensionsSection'],
+        keys: [],
       },
     ];
 
@@ -182,8 +186,12 @@
       'compactPreset',
       'language',
       'translationDepth',
+      'footerLayout',
+      'cacheTtlHint',
       'ringMode',
+      'quotaCycleMode',
       'quotaRingStyle',
+      'ringOrder',
       'hudTopBar',
       'hudBottomBar',
       'hudRimProgress',

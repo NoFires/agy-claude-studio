@@ -342,10 +342,86 @@
     return '';
   }
 
+  const LS_SIDEBAR_PINS = 'agCsPinnedSidebarExtensions';
+  let lastNonViewUrl = '';
+
+  function normalizePins(val) {
+    if (!Array.isArray(val)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of val) {
+      const id = String(item || '').trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }
+
+  function getSidebarPins() {
+    if (Array.isArray(runtime.cfg?.pinnedSidebarExtensions)) {
+      return normalizePins(runtime.cfg.pinnedSidebarExtensions);
+    }
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(LS_SIDEBAR_PINS) : null;
+      return raw ? normalizePins(JSON.parse(raw)) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function toggleSidebarPin(sidecarId) {
+    const cur = getSidebarPins();
+    const next = cur.includes(sidecarId) ? cur.filter((x) => x !== sidecarId) : [...cur, sidecarId];
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(LS_SIDEBAR_PINS, JSON.stringify(next));
+    } catch {}
+    if (typeof runtime.saveSetting === 'function') {
+      runtime.saveSetting('pinnedSidebarExtensions', next);
+    } else if (runtime.cfg) {
+      runtime.cfg.pinnedSidebarExtensions = next;
+    }
+    runtime.scheduleSync?.();
+  }
+
+  function auxSideIconSvg(size = 13) {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>`;
+  }
+
+  function localStarSvg(filled = false, size = 13) {
+    if (typeof runtime.starSvg === 'function') return runtime.starSvg(filled, size);
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="${filled ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+  }
+
+  function rememberNonViewPath() {
+    const p = String((typeof location !== 'undefined' && location?.pathname) || '');
+    if (p && !p.startsWith('/view/')) {
+      lastNonViewUrl = p + String((typeof location !== 'undefined' && location?.search) || '');
+    }
+  }
+
+  function openSidebarExtensionInAux(sidecarId) {
+    if (typeof runtime.togglePinnedSidecarPlugin === 'function') {
+      runtime.togglePinnedSidecarPlugin(sidecarId);
+      runtime.scheduleSync?.();
+      return;
+    }
+    if (typeof runtime.openRightSidecarPane === 'function') {
+      runtime.openRightSidecarPane(sidecarId);
+      runtime.scheduleSync?.();
+      return;
+    }
+    if (typeof runtime.openSidebarSidecar === 'function') {
+      runtime.openSidebarSidecar(sidecarId);
+      runtime.scheduleSync?.();
+    }
+  }
+
   async function launch(id, owner, btn) {
     const gen = ++launchGeneration;
+    const pinnedNow = () => getSidebarPins().includes(id);
     const current = () => gen === launchGeneration && !runtime.destroyed && runtime.cfg.sidebarExtensionsSection &&
-      section === owner && !collapsed && owner.rows.get(id) === btn && btn.isConnected &&
+      section === owner && (!collapsed || pinnedNow()) && owner.rows.get(id) === btn && btn.isConnected &&
       owner.list.contains(btn) && owner.node.isConnected && sectionSlot(pane())?.parent === owner.node.parentElement;
     const readMeta = () => runtime.discoverHostSidecarPlugins(true).map.get(id);
     const meta = readMeta();
@@ -353,7 +429,21 @@
     const viewPath = meta.hasDeclaredView === false ? '' : (meta.rawViewPath || meta.viewPath || '/');
     const router = getRouter(pane());
     const startPath = currentPath(router);
-    if (activeCanvas([meta], router)) return;
+    if (activeCanvas([meta], router)) {
+      if (lastNonViewUrl && router && typeof router.navigate === 'function') {
+        try {
+          const u = new URL(lastNonViewUrl, (typeof location !== 'undefined' && location.origin) || 'http://localhost');
+          const mConvo = u.pathname.match(/^\/c\/([^/?#]+)/);
+          if (mConvo) {
+            await router.navigate({ to: '/c/$cascadeId', params: { cascadeId: decodeURIComponent(mConvo[1]) }, search: (prev) => prev });
+            if (current()) runtime.scheduleSync();
+            return;
+          }
+        } catch {}
+      }
+      return;
+    }
+    rememberNonViewPath();
     try {
       const route = canvasRoute(router?.routesByPath, id, viewPath);
       if (route) {
@@ -392,20 +482,31 @@
     const list = el('div', 'ag-cs-ext-list');
     toggle.append(chevron, label, count);
     node.append(toggle, list);
-    const owner = { node, toggle, label, count, list, signature: '', rows: new Map() };
+    const owner = { node, toggle, label, count, list, signature: '', rows: new Map(), auxBtns: new Map(), rowEls: new Map() };
     toggle.addEventListener('click', ev => {
       if (!plainClick(ev) || !node.isConnected || section !== owner || !runtime.cfg.sidebarExtensionsSection) return;
       launchGeneration++;
       collapsed = !collapsed;
+      if (typeof runtime.saveSetting === 'function' && typeof runtime.cfg.sidebarExtensionsExpanded === 'boolean') {
+        runtime.saveSetting('sidebarExtensionsExpanded', !collapsed);
+      } else if (typeof runtime.cfg.sidebarExtensionsExpanded === 'boolean') {
+        runtime.cfg.sidebarExtensionsExpanded = !collapsed;
+      }
       syncDisclosure(owner);
+      runtime.scheduleSync?.();
     });
     return owner;
   }
 
-  function syncDisclosure(s) {
+  function syncDisclosure(s, visibleCount = null) {
     const expanded = String(!collapsed);
     if (s.toggle.getAttribute('aria-expanded') !== expanded) s.toggle.setAttribute('aria-expanded', expanded);
-    s.list.hidden = collapsed;
+    s.node.classList.toggle('is-collapsed', collapsed);
+    if (visibleCount === null) {
+      s.list.hidden = collapsed && s.list.children.length === 0 ? true : collapsed && !getSidebarPins().length;
+    } else {
+      s.list.hidden = visibleCount === 0;
+    }
   }
 
   function syncSection(left) {
@@ -415,7 +516,20 @@
       if (!runtime.cfg.sidebarExtensionsSection) collapsed = false;
       return;
     }
-    const items = Array.from(runtime.discoverHostSidecarPlugins().map.values());
+    rememberNonViewPath();
+    if (typeof runtime.cfg.sidebarExtensionsExpanded === 'boolean') {
+      collapsed = !runtime.cfg.sidebarExtensionsExpanded;
+    }
+    const rawItems = Array.from(runtime.discoverHostSidecarPlugins().map.values());
+    const pins = getSidebarPins();
+    const pinSet = new Set(pins);
+    const items = [...rawItems].sort((a, b) => {
+      const ap = pinSet.has(a.sidecarId) ? 0 : 1;
+      const bp = pinSet.has(b.sidecarId) ? 0 : 1;
+      if (ap !== bp) return ap - bp;
+      return 0;
+    });
+    const visibleItems = collapsed ? items.filter((it) => pinSet.has(it.sidecarId)) : items;
     // Never list guesses from the pin defaults; an unavailable registry means no entries.
     const s = section ||= createSection();
     const kids = Array.from(slot.parent.children);
@@ -424,35 +538,101 @@
     }
     const lang = runtime.getLang();
     const title = ({ en: 'Extensions', ja: '拡張機能', 'zh-TW': '擴充功能', yue: '擴充功能' })[lang] || '扩展';
+    const auxTip = ({ en: 'Open in side pane', ja: 'サイドペインで開く', 'zh-TW': '在右側欄開啟', yue: '喺右側欄打開' })[lang] || '在右侧栏打开';
+    const pinTip = ({ en: 'Pin (stays visible when collapsed)', ja: '固定（折りたたみ時も表示）', 'zh-TW': '收藏（收起時也常駐）', yue: '收藏（收埋時都長駐）' })[lang] || '收藏（收起时也常驻）';
+    const unpinTip = ({ en: 'Unpin from sidebar', ja: '固定解除', 'zh-TW': '取消側欄收藏', yue: '取消側欄收藏' })[lang] || '取消侧栏收藏';
     if (s.label.textContent !== title) s.label.textContent = title;
     if (s.count.textContent !== String(items.length)) s.count.textContent = String(items.length);
-    syncDisclosure(s);
-    const sig = JSON.stringify(items.map(({ sidecarId, title }) => [sidecarId, title]));
+    syncDisclosure(s, visibleItems.length);
+    const sig = JSON.stringify({
+      lang,
+      collapsed,
+      pins,
+      items: visibleItems.map(({ sidecarId, title: t }) => [sidecarId, t]),
+    });
     if (s.signature !== sig) {
       s.signature = sig;
       s.list.textContent = '';
       s.rows.clear();
-      for (const { sidecarId, title } of items) {
+      s.auxBtns.clear();
+      s.rowEls.clear();
+      for (const { sidecarId, title: itemTitle } of visibleItems) {
+        const isPinned = pinSet.has(sidecarId);
+        const row = document.createElement('div');
+        row.className = 'ag-cs-ext-sb-row' + (isPinned ? ' is-pinned' : '');
+        row.setAttribute('data-sidecar-id', sidecarId);
+
+        const ic = document.createElement('span');
+        ic.className = 'ag-cs-ext-ic';
+        if (typeof runtime.appendExtensionIcon === 'function') {
+          runtime.appendExtensionIcon(ic, sidecarId, 14);
+        }
+
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'ag-cs-ext-item';
-        btn.textContent = title || sidecarId;
+        btn.textContent = itemTitle || sidecarId;
         btn.addEventListener('click', ev => {
+          if (ev.shiftKey && ev.isTrusted !== false) {
+            ev.stopPropagation();
+            openSidebarExtensionInAux(sidecarId);
+            return;
+          }
           if (plainClick(ev)) void launch(sidecarId, s, btn).catch(() => {}); // Host adapters may vanish mid-click.
         });
-        s.list.appendChild(btn);
+        btn.addEventListener('contextmenu', ev => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          openSidebarExtensionInAux(sidecarId);
+        });
+
+        const actions = document.createElement('div');
+        actions.className = 'ag-cs-ext-sb-actions';
+
+        const auxBtn = document.createElement('button');
+        auxBtn.type = 'button';
+        auxBtn.className = 'ag-cs-ext-sb-act ag-cs-ext-sb-aux';
+        auxBtn.title = auxTip;
+        auxBtn.setAttribute('aria-label', auxTip);
+        auxBtn.innerHTML = auxSideIconSvg(13);
+        auxBtn.addEventListener('click', ev => {
+          ev.stopPropagation();
+          openSidebarExtensionInAux(sidecarId);
+        });
+
+        const starBtn = document.createElement('button');
+        starBtn.type = 'button';
+        starBtn.className = 'ag-cs-ext-sb-act ag-cs-ext-star' + (isPinned ? ' is-pinned' : '');
+        starBtn.setAttribute('data-action', 'pin-sidebar');
+        starBtn.setAttribute('aria-pressed', String(isPinned));
+        starBtn.title = isPinned ? unpinTip : pinTip;
+        starBtn.innerHTML = localStarSvg(isPinned, 12);
+        starBtn.addEventListener('click', ev => {
+          ev.stopPropagation();
+          toggleSidebarPin(sidecarId);
+        });
+
+        actions.append(auxBtn, starBtn);
+        if (ic.childNodes.length || ic.innerHTML) row.appendChild(ic);
+        row.append(btn, actions);
+        s.list.appendChild(row);
         s.rows.set(sidecarId, btn);
+        s.auxBtns.set(sidecarId, auxBtn);
+        s.rowEls.set(sidecarId, row);
       }
     }
     const aux = document.querySelector('[data-aux-pane-open]');
     const tab = aux?.getAttribute('data-aux-pane-open') !== 'false' &&
       document.querySelector('[data-side-panel-strip]')?.getAttribute('data-active-tab-id');
-    const active = activeCanvas(items, getRouter(left)) ||
-      (tab && items.find(i => tab.startsWith('sidecar__' + i.sidecarId + '__'))?.sidecarId) ||
-      items.find(i => runtime.isSidecarCurrentlyActive(i.sidecarId))?.sidecarId;
+    const mainActive = activeCanvas(items, getRouter(left));
+    const auxActive = (tab && items.find(i => tab.startsWith('sidecar__' + i.sidecarId + '__'))?.sidecarId) ||
+      items.find(i => runtime.isSidecarCurrentlyActive(i.sidecarId))?.sidecarId || '';
+    const active = mainActive || auxActive;
     for (const [id, btn] of s.rows) {
       if (id === active && !btn.hasAttribute('aria-current')) btn.setAttribute('aria-current', 'page');
       if (id !== active && btn.hasAttribute('aria-current')) btn.removeAttribute('aria-current');
+      s.rowEls.get(id)?.classList.toggle('is-main-active', Boolean(mainActive && id === mainActive));
+      s.auxBtns.get(id)?.classList.toggle('is-active', Boolean(auxActive && id === auxActive));
     }
   }
 

@@ -155,9 +155,13 @@ const DEFAULT_CONFIG = {
   pinRightPane: 'studio',
   usageStatsEnabled: true,
   inlineStats: true,
+  footerLayout: 'compact',
+  cacheTtlHint: false,
   ringMode: 'quota',
+  quotaCycleMode: 'auto',
   quotaRingStyle: 'claude',
   nativeContextRing: 'auto',
+  ringOrder: 'native-left',
   turnBadges: true,
   hudTopBar: true,
   hudTopBarMode: 'remaining',
@@ -173,6 +177,11 @@ const DEFAULT_CONFIG = {
   sidebarPolish: false,
   sidebarEmptyCollapse: false,
   sidebarExtensionsSection: false,
+  sidebarExtensionsExpanded: false,
+  pinnedSidebarExtensions: [],
+  headerExtensionsBar: false,
+  stageCollapse: false,
+  stagePromptInjection: false,
   placeholderStyle: 'studio',
   compactEnhance: true,
   compactPreset: 'clean',
@@ -217,9 +226,13 @@ const CONFIG_VALIDATORS = {
   pinRightPane: ['off', 'studio'],
   usageStatsEnabled: 'boolean',
   inlineStats: 'boolean',
+  footerLayout: ['compact', 'centered'],
+  cacheTtlHint: 'boolean',
   ringMode: ['quota', 'quota-used', 'context', 'context-used', 'off'],
-  quotaRingStyle: ['claude', 'apple'],
+  quotaCycleMode: ['auto', '5h', 'weekly'],
+  quotaRingStyle: ['claude', 'apple', 'single'],
   nativeContextRing: ['hide', 'auto'],
+  ringOrder: ['native-left', 'studio-left'],
   turnBadges: 'boolean',
   hudTopBar: 'boolean',
   hudTopBarMode: ['remaining', 'used'],
@@ -235,6 +248,10 @@ const CONFIG_VALIDATORS = {
   sidebarPolish: 'boolean',
   sidebarEmptyCollapse: 'boolean',
   sidebarExtensionsSection: 'boolean',
+  sidebarExtensionsExpanded: 'boolean',
+  headerExtensionsBar: 'boolean',
+  stageCollapse: 'boolean',
+  stagePromptInjection: 'boolean',
   placeholderStyle: ['studio', 'host'],
   compactEnhance: 'boolean',
   compactPreset: ['empty', 'clean', 'dev', 'continue', 'handoff', 'custom'],
@@ -314,7 +331,7 @@ function validateConfigSetting(key, value) {
     if (!Array.isArray(value) || value.length > 50) return false;
     return value.every((s) => typeof s === 'string' && s.trim().length > 0 && s.trim().length <= 160 && !/[\r\n\0<>{};]/.test(s));
   }
-  if (key === 'pinnedToolbarPlugins') {
+  if (key === 'pinnedToolbarPlugins' || key === 'pinnedSidebarExtensions') {
     if (!Array.isArray(value) || value.length > 12) return false;
     return value.every((s) => isValidPinnedToolbarSidecarId(s));
   }
@@ -348,6 +365,7 @@ function sanitizeConfig(raw) {
     ...DEFAULT_CONFIG,
     i18nIgnoreSelectors: [...DEFAULT_CONFIG.i18nIgnoreSelectors],
     pinnedToolbarPlugins: [...DEFAULT_CONFIG.pinnedToolbarPlugins],
+    pinnedSidebarExtensions: [...DEFAULT_CONFIG.pinnedSidebarExtensions],
   };
   if (!raw || typeof raw !== 'object') return out;
   for (const key of Object.keys(DEFAULT_CONFIG)) {
@@ -377,6 +395,7 @@ function sanitizeConfig(raw) {
   }
   out.i18nIgnoreSelectors = sanitizeSelectorList(out.i18nIgnoreSelectors);
   out.pinnedToolbarPlugins = sanitizePinnedToolbarPlugins(out.pinnedToolbarPlugins);
+  out.pinnedSidebarExtensions = sanitizePinnedToolbarPlugins(out.pinnedSidebarExtensions);
   if (out.nativeContextRing === true) {
     out.nativeContextRing = 'auto';
   } else if (out.nativeContextRing === false) {
@@ -393,8 +412,6 @@ function sanitizeConfig(raw) {
       }
     }
   }
-  // Locked off while sidebar extensions remains a Labs demo.
-  out.sidebarExtensionsSection = false;
   if (!Number.isInteger(out.pollIntervalMs) || out.pollIntervalMs < 250 || out.pollIntervalMs > 60000) {
     out.pollIntervalMs = DEFAULT_CONFIG.pollIntervalMs;
   }
@@ -1536,12 +1553,14 @@ const RUNTIME_PARTS = [
   'runtime/periodic-selector.js',
   'runtime/caret-and-footer.js',
   'runtime/dock.js',
+  'runtime/extensions-menu.js',
   'runtime/left-sidebar.js',
   'runtime/composer-layout.js',
   'runtime/page-translation.js',
   'runtime/thought-translation.js',
   'runtime/quota-retry.js',
   'runtime/stream-steps.js',
+  'runtime/stage-collapse.js',
   'runtime/chat-actions.js',
   'runtime/script-output.js',
   'ui-runtime.js',

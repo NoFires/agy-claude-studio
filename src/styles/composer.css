@@ -91,10 +91,36 @@ html[data-ag-cs-style][data-ag-cs-composer="on"] .surface-composer-card > [data-
   bottom: calc(var(--ag-cs-composer-footer-h, 28px) + var(--ag-cs-composer-gap, 6px)) !important;
 }
 
-/* Hide v2.38.0 seasonal snow/frost overlays under multi-tier composerRestyle (auto-restores when composerRestyle is off) */
-html[data-ag-cs-style][data-ag-cs-composer="on"] .surface-composer > [data-testid="holiday-snow-overlay"],
+/* Align v2.38.0 seasonal snow & frost overlays with Tier-1 rounded input box under multi-tier composerRestyle */
+html[data-ag-cs-style][data-ag-cs-composer="on"] .surface-composer > [data-testid="holiday-snow-overlay"] {
+  top: var(--ag-cs-snow-top, 0px) !important;
+  bottom: calc(var(--ag-cs-composer-footer-h, 28px) + var(--ag-cs-composer-gap, 6px)) !important;
+  overflow: visible !important;
+}
 html[data-ag-cs-style][data-ag-cs-composer="on"] .surface-composer-card > [data-testid="holiday-frost-overlay"] {
-  display: none !important;
+  border-radius: 14px !important;
+  bottom: calc(var(--ag-cs-composer-footer-h, 28px) + var(--ag-cs-composer-gap, 6px)) !important;
+  z-index: 1 !important;
+}
+/* Collapsed floating composer pill has no Tier-2 footer below: restore full-pill seasonal overlay bounds */
+html[data-ag-cs-style][data-ag-cs-composer="on"] .agy-floating-composer-pill > [data-testid="holiday-snow-overlay"],
+html[data-ag-cs-style][data-ag-cs-composer="on"] [data-testid="aux-pane-floating-composer"][data-mode="collapsed"] > [data-testid="holiday-snow-overlay"] {
+  top: 0 !important;
+  bottom: 0 !important;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"] .agy-floating-composer-pill > .surface-composer-card > [data-testid="holiday-frost-overlay"],
+html[data-ag-cs-style][data-ag-cs-composer="on"] [data-testid="aux-pane-floating-composer"][data-mode="collapsed"] > .surface-composer-card > [data-testid="holiday-frost-overlay"] {
+  border-radius: inherit !important;
+  bottom: 0 !important;
+}
+/* Cross-polarity theme adaptation: keep seasonal snow & frost legible when Studio palette polarity differs from host */
+html[data-ag-cs-style][data-ag-cs-host-theme="light"][data-ag-cs-palette$="-dark"] .surface-composer > [data-testid="holiday-snow-overlay"] > canvas,
+html[data-ag-cs-style][data-ag-cs-host-theme="light"][data-ag-cs-palette$="-dark"] .surface-composer-card > [data-testid="holiday-frost-overlay"] > canvas {
+  filter: brightness(1.38) contrast(1.06) !important;
+}
+html[data-ag-cs-style][data-ag-cs-host-theme="dark"]:not([data-ag-cs-palette="host"]):not([data-ag-cs-palette$="-dark"]) .surface-composer > [data-testid="holiday-snow-overlay"] > canvas,
+html[data-ag-cs-style][data-ag-cs-host-theme="dark"]:not([data-ag-cs-palette="host"]):not([data-ag-cs-palette$="-dark"]) .surface-composer-card > [data-testid="holiday-frost-overlay"] > canvas {
+  filter: brightness(0.72) sepia(0.28) hue-rotate(175deg) saturate(2.4) !important;
 }
 
 /* Tier 1: Rounded input box (+ on left, voice/mic + send/cancel on right inside pill) */
@@ -391,20 +417,54 @@ html[data-ag-cs-style][data-ag-cs-composer="on"] .agy-composer-footer [data-tool
   align-items: center;
   flex: 0 1 auto;
   min-width: 0;
-  margin-left: 2px;
+  margin-left: 0;
   padding: 0 6px;
-  height: 24px;
+  height: 26px;
   border-radius: 6px;
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: 11.5px;
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
   transition: background-color 120ms ease, color 120ms ease;
+}
+.ag-cs-inline-stats > span {
+  white-space: pre;
+}
+.ag-cs-inline-stats .ag-cs-stat-turns {
+  color: color-mix(in srgb, var(--secondary-foreground) 85%, var(--muted-foreground));
+}
+.ag-cs-inline-stats .ag-cs-stat-cache {
+  transition: color 180ms ease;
+}
+.ag-cs-inline-stats .ag-cs-stat-cache[data-ag-cs-cache-ttl="hot"] {
+  color: #16a34a !important;
+  font-weight: 500;
+}
+.ag-cs-inline-stats .ag-cs-stat-cache[data-ag-cs-cache-ttl="warn"] {
+  color: #d97706 !important;
+  font-weight: 600;
+}
+.ag-cs-inline-stats .ag-cs-stat-cache[data-ag-cs-cache-ttl="cold"] {
+  color: #dc2626 !important;
+  font-weight: 600;
+}
+html[data-ag-cs-style][data-ag-cs-palette="host"][data-ag-cs-host-theme="dark"] .ag-cs-inline-stats .ag-cs-stat-cache[data-ag-cs-cache-ttl="hot"],
+html[data-ag-cs-style][data-ag-cs-palette$="-dark"] .ag-cs-inline-stats .ag-cs-stat-cache[data-ag-cs-cache-ttl="hot"] {
+  color: var(--success, #22c55e) !important;
+}
+html[data-ag-cs-style][data-ag-cs-palette="host"][data-ag-cs-host-theme="dark"] .ag-cs-inline-stats .ag-cs-stat-cache[data-ag-cs-cache-ttl="warn"],
+html[data-ag-cs-style][data-ag-cs-palette$="-dark"] .ag-cs-inline-stats .ag-cs-stat-cache[data-ag-cs-cache-ttl="warn"] {
+  color: #eab308 !important;
+}
+html[data-ag-cs-style][data-ag-cs-palette="host"][data-ag-cs-host-theme="dark"] .ag-cs-inline-stats .ag-cs-stat-cache[data-ag-cs-cache-ttl="cold"],
+html[data-ag-cs-style][data-ag-cs-palette$="-dark"] .ag-cs-inline-stats .ag-cs-stat-cache[data-ag-cs-cache-ttl="cold"] {
+  color: #ef4444 !important;
 }
 .ag-cs-inline-stats:hover {
   background: var(--ag-cs-hover-wash);
@@ -597,6 +657,22 @@ html[data-ag-cs-style]:is([data-ag-cs-composer="on"], [data-ag-cs-effort-slider=
   height: 26px !important;
   line-height: 26px !important;
 }
+html[data-ag-cs-style]:is([data-ag-cs-composer="on"], [data-ag-cs-effort-slider="on"]) [data-testid="model-selector-trigger"][data-ag-cs-orch-prefix-hidden="1"] > span:not(.ag-cs-orch-model-mirror) {
+  display: none !important;
+}
+html[data-ag-cs-style]:is([data-ag-cs-composer="on"], [data-ag-cs-effort-slider="on"]) [data-testid="model-selector-trigger"][data-ag-cs-orch-prefix-hidden="1"] > .ag-cs-orch-model-mirror {
+  display: inline-flex !important;
+  align-items: center !important;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ag-cs-orch-model-base {
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+}
 
 /* Effort level colors & interactive effort badge pill.
    Keep display: inline (NOT inline-flex) so Chromium's text-overflow: ellipsis on the parent
@@ -724,4 +800,103 @@ html[data-ag-cs-composer="off"] .agy-composer-footer[data-ag-cs-has-hud-widgets=
 @container input-footer (max-width: 340px) {
   .ag-cs-context-ring > span,
   .ag-cs-um-ctx-proxy > span { display: none; }
+  html[data-ag-cs-style][data-ag-cs-composer="on"] .agy-composer-footer [data-testid="context-usage-indicator"]::after { display: none; }
+}
+
+/* Optional centered footer layout (footerLayout: centered) */
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-footer-layout="centered"] .agy-composer-footer {
+  padding: 0 4px !important;
+  gap: 2px !important;
+  justify-content: flex-start !important;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-footer-layout="centered"] .agy-composer-footer::before {
+  content: "";
+  order: 3;
+  flex: 1 1 0;
+  min-width: 0;
+  pointer-events: none;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-footer-layout="centered"] .agy-composer-footer::after {
+  content: "";
+  order: 5;
+  flex: 1 1 0;
+  min-width: 0;
+  pointer-events: none;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-footer-layout="centered"] .agy-composer-footer [data-testid="permissions-selector-trigger"] {
+  order: 1 !important;
+  gap: 4px !important;
+  font-size: 12px !important;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-footer-layout="centered"] .agy-composer-footer > div:nth-child(1) > div.flex > button,
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-footer-layout="centered"] .agy-composer-footer > div:nth-child(1) > div.flex > div:not(.flex) {
+  order: 2 !important;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-footer-layout="centered"] .agy-composer-footer .ag-cs-orch-switch {
+  order: 6 !important;
+  margin-left: 0;
+  padding: 0 7px;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-footer-layout="centered"] .agy-composer-footer > div:nth-child(1) > div.flex > div.flex > div.no-focus-agent-input {
+  margin-left: 0 !important;
+}
+
+/* Optional swapped dual-ring order: Studio ring left (order 10), Native context ring right (order 11) */
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-ring-order="studio-left"] .agy-composer-footer .ag-cs-context-ring {
+  order: 10 !important;
+  height: 24px;
+  padding: 0 5px;
+  gap: 4px;
+  font-size: 11.5px;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-ring-order="studio-left"] .agy-composer-footer [data-testid="context-usage-indicator"] {
+  order: 11 !important;
+  width: auto !important;
+  min-width: 24px !important;
+  height: 24px !important;
+  padding: 0 5px !important;
+  gap: 4px !important;
+  font-size: 11.5px !important;
+  font-weight: 500 !important;
+  font-variant-numeric: tabular-nums !important;
+  white-space: nowrap !important;
+  transition: background-color 120ms ease, color 120ms ease !important;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-ring-order="studio-left"][data-ag-cs-native-ctx-ring="show"] .agy-composer-footer [data-testid="context-usage-indicator"][data-ag-cs-native-ctx-pct] svg {
+  width: 14px !important;
+  height: 14px !important;
+  flex-shrink: 0 !important;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-ring-order="studio-left"][data-ag-cs-native-ctx-ring="show"] .agy-composer-footer [data-testid="context-usage-indicator"][data-ag-cs-native-ctx-pct] svg circle:first-child {
+  stroke: var(--ag-cs-heat-empty) !important;
+  opacity: 1 !important;
+  stroke-width: 2.2 !important;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-ring-order="studio-left"][data-ag-cs-native-ctx-ring="show"] .agy-composer-footer [data-testid="context-usage-indicator"][data-ag-cs-native-ctx-pct] svg circle:last-child {
+  stroke: var(--ag-cs-native-ctx-stroke, #0d9488) !important;
+  stroke-width: 2.2 !important;
+  stroke-linecap: round !important;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-ring-order="studio-left"][data-ag-cs-native-ctx-ring="show"][data-ag-cs-palette="host"][data-ag-cs-host-theme="dark"] .agy-composer-footer [data-testid="context-usage-indicator"][data-ag-cs-native-ctx-pct],
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-ring-order="studio-left"][data-ag-cs-native-ctx-ring="show"][data-ag-cs-palette$="-dark"] .agy-composer-footer [data-testid="context-usage-indicator"][data-ag-cs-native-ctx-pct] {
+  --ag-cs-native-ctx-stroke: #34d399;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-ring-order="studio-left"][data-ag-cs-native-ctx-ring="show"] .agy-composer-footer [data-testid="context-usage-indicator"][data-ag-cs-native-ctx-level="warn"] {
+  --ag-cs-native-ctx-stroke: var(--ag-cs-warn-fg, #b45309);
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-ring-order="studio-left"][data-ag-cs-native-ctx-ring="show"][data-ag-cs-palette="host"][data-ag-cs-host-theme="dark"] .agy-composer-footer [data-testid="context-usage-indicator"][data-ag-cs-native-ctx-level="warn"],
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-ring-order="studio-left"][data-ag-cs-native-ctx-ring="show"][data-ag-cs-palette$="-dark"] .agy-composer-footer [data-testid="context-usage-indicator"][data-ag-cs-native-ctx-level="warn"] {
+  --ag-cs-native-ctx-stroke: #fbb315;
+  color: #fbb315 !important;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-ring-order="studio-left"][data-ag-cs-native-ctx-ring="show"] .agy-composer-footer [data-testid="context-usage-indicator"][data-ag-cs-native-ctx-level="danger"] {
+  --ag-cs-native-ctx-stroke: #dc3c3d;
+  color: #dc3c3d !important;
+  background: rgba(220, 60, 61, 0.14) !important;
+  box-shadow: 0 0 0 1px rgba(220, 60, 61, 0.35) !important;
+}
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-ring-order="studio-left"][data-ag-cs-native-ctx-ring="show"][data-ag-cs-palette="host"][data-ag-cs-host-theme="dark"] .agy-composer-footer [data-testid="context-usage-indicator"][data-ag-cs-native-ctx-level="danger"],
+html[data-ag-cs-style][data-ag-cs-composer="on"][data-ag-cs-ring-order="studio-left"][data-ag-cs-native-ctx-ring="show"][data-ag-cs-palette$="-dark"] .agy-composer-footer [data-testid="context-usage-indicator"][data-ag-cs-native-ctx-level="danger"] {
+  color: #f87171 !important;
+  background: rgba(220, 60, 61, 0.16) !important;
 }
