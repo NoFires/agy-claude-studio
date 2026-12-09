@@ -74,6 +74,8 @@ For any change touching runtime JS, CSS, CDP, or Sidecar behavior, unit tests wi
 ### Host DOM, Runtime & Test Invariants
 - **Never** add unguarded or always-on host injections: every DOM, CSS, or behavioral injection must be explicitly bound to a config toggle (wired through `DEFAULT_CONFIG`, `CONFIG_VALIDATORS`, Studio settings, runtime guards, and `REMOVE_EXPRESSION`), and turning off the toggle or disabling the plugin must cleanly restore native host behavior.
 - **Never** move Antigravity's React-managed DOM nodes or mutate inline `style` directly on `[data-testid="sidecar-iframe-slot"]` (causes React reconciliation conflicts; use custom `data-*` attributes + CSS variables + `!important` overrides).
+- **Never** patch `app.asar`, monkey-patch Antigravity host internal functions, or intercept/mutate outbound model request payloads, planner configs, or system prompts—keep Claude Studio strictly within UI aesthetics and client-side interaction enhancements.
+- **Never** open, read, write, or lock host SQLite database files (`state.vscdb`, `conversations/*.db`, and their `-wal` / `-shm` sidecar files); read conversation data only via host runtime APIs (directory-level `readdir`/`stat` metadata checks only).
 - **Never** break the file-menu / `isOwnPluginNode` boundary checked by `test/file-link-action.test.mjs` in `src/runtime/chat-actions.js` and `src/ui-runtime.js`.
 - **Never** use `window.electronNative.revealInFilePicker` (it silently no-ops).
 - **Never** forget `fs.realpathSync.native(...)` when comparing temp directory paths in Windows tests (avoids `RUNNER~1` 8.3 short-path mismatches on CI).
