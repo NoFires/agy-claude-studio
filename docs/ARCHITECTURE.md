@@ -101,7 +101,7 @@ flowchart TD
 |---|---|---|---|---|
 | 主题配色 / 毛玻璃 / 主框架与首页波纹 | `runtime/theme.js`, `runtime/host-and-home.js`, `ripple-core.js` | `style.css`, `styles/shell-and-home.css`, `styles/glass.css`, `styles/settings.css` | `studio-status.mjs`, `cdp-bridge.mjs` | `ui/styles/theme.css`, `ui/scripts/theme.js` |
 | 三栏常驻 Dock 与侧栏协作 | `runtime/dock.js`, `sidecar-core.js` | `styles/dock.css` | `cdp-bridge.mjs` | `ui/styles/navigation.css`, `ui/scripts/tabs.js` |
-| 左侧项目与扩展区 | `runtime/left-sidebar.js`, `runtime/dock.js` | `styles/left-sidebar.css` | — | — |
+| 左侧项目与侧栏 Chat | `runtime/left-sidebar.js`, `runtime/dock.js` | `styles/left-sidebar.css` | — | — |
 | 输入框布局 / 用量 HUD / 上下文检查 | `runtime/composer-layout.js`, `runtime/composer-hud.js`, `runtime/context-inspector.js`, `usage-core.js` | `styles/composer.css`, `styles/token-hud.css` | `workspace-inspector.mjs`, `workspace-git.mjs` | `ui/styles/inspector.css`, `ui/scripts/inspector.js` |
 | 思考强度滑块 / 打字光标 / 底栏 | `runtime/effort.js`, `runtime/caret-and-footer.js`, `effort-core.js` | `styles/effort-and-caret.css` | — | — |
 | 元素周期表模型选择器 | `runtime/periodic-selector.js`, `periodic-core.js`, `periodic-sync.js` | `styles/periodic-selector.css` | `sync-apis.mjs` | `ui/scripts/settings-options.js` |
@@ -158,7 +158,7 @@ flowchart TD
 - `src/runtime/periodic-selector.js` — 元素周期表模型选择器弹窗与快捷键交互。
 - `src/runtime/caret-and-footer.js` — 丝滑打字光标、输入框底部信息栏与快捷预设。
 - `src/runtime/dock.js` — 独立三栏常驻 Claude Studio 侧栏与防遮挡布局；向左侧扩展区提供已发现的面板入口与仅打开式后备。
-- `src/runtime/left-sidebar.js` — 独立项目导引线、空占位折叠和拥有节点的扩展区；仅对识别的原生结构写入私有标记，启动动作优先使用可验证的宿主路由。
+- `src/runtime/left-sidebar.js` — 独立项目导引线、空占位折叠，以及实验室 `Chat` 入口（调用宿主内置浏览器面板打开 Gemini 网页版）；仅对识别的原生结构写入私有标记，不搬动宿主 React 节点。
 - `src/runtime/composer-layout.js` — 输入框布局、主卡片/会话的小螃蟹同步、悬浮胶囊与窄宽适配。原生环读数只写属性；仅对归属明确的手动面板挂载 /compact。程序刷新短暂隐藏自己打开的面板，释放后恢复宿主控制。
 - `src/runtime/page-translation.js` — DOM 增量全局汉化与第三方区域保护跳过。
 - `src/runtime/thought-translation.js` — 通过 `runtime/stream-steps.js` 的共用面板识别定位思考正文；翻译框与原文节点配对，宿主复用节点时恢复原文。
@@ -183,7 +183,7 @@ flowchart TD
 - `src/styles/glass.css` — 侧栏与浮层毛玻璃视觉样式。
 - `src/styles/chat-tools.css` — 本地文件右键菜单、媒体灯箱与工具浮层样式。
 - `src/styles/dock.css` — 独立三栏常驻 Dock 与分屏避让样式。
-- `src/styles/left-sidebar.css` — 按作用域和私有标记绘制左侧项目树和扩展区，关闭后恢复原生布局。
+- `src/styles/left-sidebar.css` — 按作用域和私有标记绘制左侧项目树和侧栏 `Chat` 入口，关闭后恢复原生布局。
 - `src/styles/thought-translation.css` — 思考链翻译控件与译文区块样式。
 - `src/styles/quota.css` — 额度卡片与重试提示样式。
 - `src/styles/stream-steps-and-fork.css` — 流式步骤折叠与对话分叉控件样式。

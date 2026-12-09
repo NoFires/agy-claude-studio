@@ -163,7 +163,6 @@
       if (key === 'mascot') return cfg[key] === 'crab';
       if (key === 'pinRightPane') return getEffectivePinRightPane(cfg) === 'studio';
       if (key === 'nativeContextRing') return cfg[key] !== 'hide' && cfg[key] !== false;
-      if (key === 'sidebarExtensionsSection') return false;
       if (key === 'usageStatsEnabled') return statsOn;
       return Boolean(cfg[key]);
     }
@@ -199,6 +198,12 @@
       const name = document.createElement('div');
       name.className = 'row-name';
       name.textContent = labelText;
+      if (key === 'sidebarExtensionsSection' && t.sidebarChatRisk?.rowBadge) {
+        const riskBadge = document.createElement('span');
+        riskBadge.className = 'row-risk-badge';
+        riskBadge.textContent = t.sidebarChatRisk.rowBadge;
+        name.appendChild(riskBadge);
+      }
       label.appendChild(name);
       if (descText && !shouldHideDesc) {
         const desc = document.createElement('div');
@@ -217,7 +222,20 @@
         row.classList.add('is-stacked');
         row.appendChild(buildSubSegControl(key, options, getSelectCurrentValue(key, cfg), labelText));
       } else if (!options) {
-        row.appendChild(buildSwitchControl(key, isSwitchChecked(key, cfg, statsOn), dimmed, { small: smallSwitch }));
+        const customOnChange = key === 'sidebarExtensionsSection'
+          ? (cb) => {
+            if (!cb.checked) {
+              void saveOne('sidebarExtensionsSection', false);
+              return;
+            }
+            cb.checked = false;
+            openSidebarChatRiskModal(cb);
+          }
+          : null;
+        row.appendChild(buildSwitchControl(key, isSwitchChecked(key, cfg, statsOn), dimmed, {
+          small: smallSwitch,
+          onChange: customOnChange,
+        }));
       } else {
         const sel = document.createElement('select');
         sel.disabled = dimmed;
@@ -241,6 +259,105 @@
         row.appendChild(sel);
       }
       return row;
+    }
+
+    let activeRiskModalTrigger = null;
+    let riskModalKeyHandler = null;
+    let riskModalBound = false;
+
+    function closeSidebarChatRiskModal({ restoreFocus = true } = {}) {
+      const modal = document.getElementById('sidebar-chat-risk-modal');
+      if (modal) modal.hidden = true;
+      if (riskModalKeyHandler) {
+        document.removeEventListener?.('keydown', riskModalKeyHandler, true);
+        riskModalKeyHandler = null;
+      }
+      const trigger = activeRiskModalTrigger;
+      activeRiskModalTrigger = null;
+      if (restoreFocus && trigger && typeof trigger.focus === 'function') {
+        try { trigger.focus(); } catch {}
+      }
+    }
+
+    function openSidebarChatRiskModal(triggerCb) {
+      const modal = document.getElementById('sidebar-chat-risk-modal');
+      if (!modal) {
+        void saveOne('sidebarExtensionsSection', true);
+        return;
+      }
+      const t = getT();
+      const risk = t.sidebarChatRisk || TEXTS['zh-CN'].sidebarChatRisk;
+      const badgeEl = document.getElementById('chat-risk-badge');
+      const titleEl = document.getElementById('chat-risk-title');
+      const subEl = document.getElementById('chat-risk-subtitle');
+      const listEl = document.getElementById('chat-risk-list');
+      const footEl = document.getElementById('chat-risk-footnote');
+      const cancelBtn = document.getElementById('btn-chat-risk-cancel');
+      const confirmBtn = document.getElementById('btn-chat-risk-confirm');
+      if (!listEl || !cancelBtn || !confirmBtn) {
+        void saveOne('sidebarExtensionsSection', true);
+        return;
+      }
+
+      if (badgeEl) badgeEl.textContent = risk.modalBadge || '';
+      if (titleEl) titleEl.textContent = risk.title || '';
+      if (subEl) subEl.textContent = risk.subtitle || '';
+      if (footEl) footEl.textContent = risk.footnote || '';
+      cancelBtn.textContent = risk.cancel || 'Cancel';
+      confirmBtn.textContent = risk.confirm || 'Confirm';
+      confirmBtn.disabled = true;
+
+      listEl.innerHTML = '';
+      const checkboxes = [];
+      const syncConfirmState = () => {
+        confirmBtn.disabled = checkboxes.length === 0 || checkboxes.some((box) => !box.checked);
+      };
+      for (let i = 0; i < (risk.items || []).length; i += 1) {
+        const itemLabel = document.createElement('label');
+        itemLabel.className = 'risk-check-item';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = false;
+        box.setAttribute('data-risk-idx', String(i));
+        box.addEventListener('change', syncConfirmState);
+        const textSpan = document.createElement('span');
+        textSpan.textContent = risk.items[i];
+        itemLabel.append(box, textSpan);
+        listEl.appendChild(itemLabel);
+        checkboxes.push(box);
+      }
+
+      if (!riskModalBound) {
+        riskModalBound = true;
+        cancelBtn.addEventListener('click', () => closeSidebarChatRiskModal({ restoreFocus: true }));
+        modal.addEventListener('click', (ev) => {
+          if (ev.target === modal) closeSidebarChatRiskModal({ restoreFocus: true });
+        });
+        confirmBtn.addEventListener('click', () => {
+          if (confirmBtn.disabled) return;
+          const allChecked = Array.from(listEl.querySelectorAll('input[type="checkbox"]'));
+          if (!allChecked.length || allChecked.some((box) => !box.checked)) return;
+          closeSidebarChatRiskModal({ restoreFocus: false });
+          void saveOne('sidebarExtensionsSection', true);
+        });
+      }
+
+      activeRiskModalTrigger = triggerCb || null;
+      modal.hidden = false;
+      if (riskModalKeyHandler) {
+        document.removeEventListener?.('keydown', riskModalKeyHandler, true);
+      }
+      riskModalKeyHandler = (ev) => {
+        if (ev.key === 'Escape' && !modal.hidden) {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          closeSidebarChatRiskModal({ restoreFocus: true });
+        }
+      };
+      document.addEventListener?.('keydown', riskModalKeyHandler, true);
+      if (checkboxes[0] && typeof checkboxes[0].focus === 'function') {
+        try { checkboxes[0].focus(); } catch {}
+      }
     }
 
     function buildSidebarGlassOpacityRow(cfg, t) {
