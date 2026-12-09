@@ -332,7 +332,18 @@ test('inlineStats & compactEnhance collapsible summaries stay collapsed by defau
   compactSummary().fire('click');
   assert.equal(compactSummary().getAttribute('aria-expanded'), 'true');
   assert.ok(compactCluster().querySelector('.cluster-drawer [data-row-key="compactPreset"] select'));
+  assert.equal(compactCluster().querySelector('.cluster-drawer [data-compact-ai-notice="1"]'), null);
   assert.ok(compactCluster().querySelector('.cluster-drawer .compact-preset-box .compact-preset-input'));
+
+  // Switching compactPreset to 'ai' displays the inline token-usage notice; switching away hides it
+  await ctx.saveOne('compactPreset', 'ai');
+  await flush();
+  const aiNoticeEl = compactCluster().querySelector('.cluster-drawer [data-compact-ai-notice="1"]');
+  assert.ok(aiNoticeEl && aiNoticeEl.classList.contains('ai-tr-warn-banner'));
+  assert.match(aiNoticeEl.children[1]?.textContent || '', /Token/);
+  await ctx.saveOne('compactPreset', 'clean');
+  await flush();
+  assert.equal(compactCluster().querySelector('.cluster-drawer [data-compact-ai-notice="1"]'), null);
 
   // 6. resetStudioUiPreferences clears expandedClusters
   ctx.resetStudioUiPreferences();
