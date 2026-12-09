@@ -1443,3 +1443,112 @@ test('per-parent child ListConversations failure cooldown does not poison root L
   assert.equal(childCooldown.ok, false);
   assert.equal(seenBodies.length, 2);
 });
+
+test('scripts-core parses Windows system proxy formats and falls back cleanly in scriptChildEnv', () => {
+  assert.deepEqual(scriptsCore.parseWindowsProxyServer('127.0.0.1:7890'), {
+    httpProxy: 'http://127.0.0.1:7890',
+    httpsProxy: 'http://127.0.0.1:7890',
+  });
+  assert.deepEqual(scriptsCore.parseWindowsProxyServer('http://127.0.0.1:7897/'), {
+    httpProxy: 'http://127.0.0.1:7897',
+    httpsProxy: 'http://127.0.0.1:7897',
+  });
+  assert.deepEqual(
+    scriptsCore.parseWindowsProxyServer('http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:1080'),
+    {
+      httpProxy: 'http://127.0.0.1:7890',
+      httpsProxy: 'http://127.0.0.1:7891',
+    }
+  );
+  assert.deepEqual(scriptsCore.parseWindowsProxyServer('http=127.0.0.1:7890;socks=127.0.0.1:1080'), {
+    httpProxy: 'http://127.0.0.1:7890',
+    httpsProxy: 'http://127.0.0.1:7890',
+  });
+  assert.equal(scriptsCore.parseWindowsProxyServer('socks=127.0.0.1:1080'), null);
+  assert.equal(scriptsCore.parseWindowsProxyServer('socks5://127.0.0.1:1080'), null);
+  assert.equal(scriptsCore.parseWindowsProxyServer('http://127.0.0.1:7890/path?x=1'), null);
+
+  const regEnabled = [
+    'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+    '    ProxyEnable    REG_DWORD    0x1',
+    '    ProxyServer    REG_SZ    127.0.0.1:7890',
+  ].join('\r\n');
+  assert.deepEqual(scriptsCore.parseWindowsRegProxyOutput(regEnabled), {
+    httpProxy: 'http://127.0.0.1:7890',
+    httpsProxy: 'http://127.0.0.1:7890',
+  });
+
+  const regDisabled = [
+    'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+    '    ProxyEnable    REG_DWORD    0x0',
+    '    ProxyServer    REG_SZ    127.0.0.1:7890',
+  ].join('\r\n');
+  assert.equal(scriptsCore.parseWindowsRegProxyOutput(regDisabled), null);
+
+  // Windows fallback injects system proxy + NODE_USE_ENV_PROXY=1 + loopback NO_PROXY when env proxy is absent
+  let sysCalls = 0;
+  const fallbackEnv = scriptsCore.scriptChildEnv('C:\\data', {
+    platform: 'win32',
+    baseEnv: {
+      PATH: 'C:\\Windows\\System32',
+      http_proxy: '   ',
+      ANTIGRAVITY_SIDECAR_UI_TOKEN: 'secret',
+    },
+    readSystemProxy: () => {
+      sysCalls += 1;
+      return { httpProxy: 'http://127.0.0.1:7890', httpsProxy: 'http://127.0.0.1:7890' };
+    },
+  });
+  assert.equal(sysCalls, 1);
+  assert.equal(fallbackEnv.HTTP_PROXY, 'http://127.0.0.1:7890');
+  assert.equal(fallbackEnv.HTTPS_PROXY, 'http://127.0.0.1:7890');
+  assert.equal(fallbackEnv.http_proxy, undefined);
+  assert.equal(fallbackEnv.NODE_USE_ENV_PROXY, '1');
+  assert.equal(fallbackEnv.ANTIGRAVITY_SIDECAR_UI_TOKEN, undefined);
+  assert.match(fallbackEnv.NO_PROXY, /127\.0\.0\.1/);
+  assert.match(fallbackEnv.NO_PROXY, /localhost/);
+
+  // Explicit env proxy wins without touching Windows registry, and enables NODE_USE_ENV_PROXY if unset
+  let explicitSysCalls = 0;
+  const explicitEnv = scriptsCore.scriptChildEnv('C:\\data', {
+    platform: 'win32',
+    baseEnv: { HTTP_PROXY: 'http://127.0.0.1:10809', NO_PROXY: 'corp.local' },
+    readSystemProxy: () => {
+      explicitSysCalls += 1;
+      return { httpProxy: 'http://127.0.0.1:7890', httpsProxy: 'http://127.0.0.1:7890' };
+    },
+  });
+  assert.equal(explicitSysCalls, 0);
+  assert.equal(explicitEnv.HTTP_PROXY, 'http://127.0.0.1:10809');
+  assert.equal(explicitEnv.HTTPS_PROXY, undefined);
+  assert.equal(explicitEnv.NODE_USE_ENV_PROXY, '1');
+  assert.match(explicitEnv.NO_PROXY, /corp\.local/);
+  assert.match(explicitEnv.NO_PROXY, /127\.0\.0\.1/);
+
+  // Explicit NODE_USE_ENV_PROXY=0 opts out of both system proxy injection and forcing env proxy
+  let optOutSysCalls = 0;
+  const optOutEnv = scriptsCore.scriptChildEnv('C:\\data', {
+    platform: 'win32',
+    baseEnv: { NODE_USE_ENV_PROXY: '0' },
+    readSystemProxy: () => {
+      optOutSysCalls += 1;
+      return { httpProxy: 'http://127.0.0.1:7890', httpsProxy: 'http://127.0.0.1:7890' };
+    },
+  });
+  assert.equal(optOutSysCalls, 0);
+  assert.equal(optOutEnv.HTTP_PROXY, undefined);
+  assert.equal(optOutEnv.NODE_USE_ENV_PROXY, '0');
+
+  // Non-Windows platforms never query Windows system proxy
+  let linuxSysCalls = 0;
+  const linuxEnv = scriptsCore.scriptChildEnv('/tmp/data', {
+    platform: 'linux',
+    baseEnv: { PATH: '/usr/bin' },
+    readSystemProxy: () => {
+      linuxSysCalls += 1;
+      return { httpProxy: 'http://127.0.0.1:7890', httpsProxy: 'http://127.0.0.1:7890' };
+    },
+  });
+  assert.equal(linuxSysCalls, 0);
+  assert.equal(linuxEnv.HTTP_PROXY, undefined);
+});
