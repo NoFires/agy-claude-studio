@@ -113,15 +113,35 @@ function createStudioSettingsHarness(initialCfg = {}) {
     else docEl.attrs.delete(k);
   };
   const dummyIds = new Map();
+  const docListeners = new Map();
   const docRef = {
     documentElement: docEl,
     activeElement: null,
     createElement: makeEl,
     createTextNode: (txt) => ({ nodeType: 3, textContent: String(txt || '') }),
+    addEventListener(type, fn) {
+      const list = docListeners.get(type) || [];
+      list.push(fn);
+      docListeners.set(type, list);
+    },
+    removeEventListener(type, fn) {
+      const list = docListeners.get(type) || [];
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    fire(type, ev = {}) {
+      const event = { preventDefault() {}, stopPropagation() {}, ...ev };
+      for (const fn of [...(docListeners.get(type) || [])]) fn(event);
+    },
     getElementById: (id) => {
       if (id === 'sections') return sectionsEl;
       if (id === 'toast') return toastEl;
-      if (!dummyIds.has(id)) dummyIds.set(id, makeEl('div'));
+      if (!dummyIds.has(id)) {
+        const node = makeEl(id.startsWith('btn-') ? 'button' : 'div');
+        node.id = id;
+        if (id === 'sidebar-chat-risk-modal') node.hidden = true;
+        dummyIds.set(id, node);
+      }
       return dummyIds.get(id);
     },
   };
@@ -630,15 +650,73 @@ test('Precise subtitle deduplication hides redundant .row-desc (preserving hover
   await flush();
   const labsExtRow = sectionsEl.querySelector('[data-group-id="labs"] [data-row-key="sidebarExtensionsSection"]');
   assert.ok(labsExtRow, 'sidebarExtensionsSection renders inside labs when receivePrerelease is true');
-  assert.equal(labsExtRow.querySelector('.row-name')?.textContent, '侧栏 DEMO');
-  assert.equal(labsExtRow.querySelector('.row-desc')?.textContent, '验证中功能，暂不对外开放');
-  assert.ok(labsExtRow.classList.contains('is-dimmed'), 'sidebar DEMO row is dimmed in labs');
+  assert.equal(labsExtRow.querySelector('.row-name')?.textContent, '侧栏 Chat（Gemini）');
+  assert.equal(labsExtRow.querySelector('.row-risk-badge')?.textContent, '风险项', 'Marks sidebar Chat with risk badge');
+  assert.equal(labsExtRow.querySelector('.row-desc')?.textContent, '在左侧栏添加 Chat 入口，点击用内置浏览器打开 Gemini 网页版');
+  assert.equal(labsExtRow.classList.contains('is-dimmed'), false, 'unlocked Labs Chat row is not dimmed');
   const labsCb = labsExtRow.querySelector('input');
-  assert.equal(labsCb.checked, false, 'sidebar DEMO switch stays unchecked');
-  assert.equal(labsCb.disabled, true, 'sidebar DEMO switch is disabled');
-  const savesBefore = apiCalls.length;
+  assert.equal(labsCb.checked, false, 'Labs Chat switch defaults to off');
+  assert.equal(labsCb.disabled, false, 'unlocked Labs Chat switch is enabled');
+
+  // Enabling opens 3-checkbox risk confirmation modal instead of saving immediately
+  const callsBeforeEnable = apiCalls.length;
   labsCb.checked = true;
   labsCb.fire('change');
   await flush();
-  assert.equal(apiCalls.length, savesBefore, 'disabled sidebar DEMO switch ignores change events');
+  assert.equal(apiCalls.length, callsBeforeEnable, 'does not save before all 3 risk acknowledgments are checked');
+  assert.equal(labsCb.checked, false, 'keeps switch off until modal is confirmed');
+  const riskModal = ctx.document.getElementById('sidebar-chat-risk-modal');
+  const riskConfirmBtn = ctx.document.getElementById('btn-chat-risk-confirm');
+  const riskCancelBtn = ctx.document.getElementById('btn-chat-risk-cancel');
+  const riskList = ctx.document.getElementById('chat-risk-list');
+  assert.equal(riskModal.hidden, false, 'risk confirmation modal is visible');
+  const riskBoxes = riskList.querySelectorAll('input');
+  assert.equal(riskBoxes.length, 3, 'renders 3 mandatory risk checkboxes');
+  assert.equal(riskConfirmBtn.disabled, true, 'confirm button starts disabled');
+
+  // Checking only 2 of 3 keeps confirm disabled
+  riskBoxes[0].checked = true;
+  riskBoxes[0].fire('change');
+  riskBoxes[1].checked = true;
+  riskBoxes[1].fire('change');
+  assert.equal(riskConfirmBtn.disabled, true, 'confirm button stays disabled until all 3 boxes are checked');
+
+  // Canceling closes modal without saving
+  riskCancelBtn.fire('click');
+  assert.equal(riskModal.hidden, true, 'cancel closes modal');
+  assert.equal(apiCalls.length, callsBeforeEnable, 'cancel does not save sidebarExtensionsSection');
+
+  // Re-opening resets all 3 boxes; checking all 3 enables confirm and saves true
+  labsCb.checked = true;
+  labsCb.fire('change');
+  assert.equal(riskModal.hidden, false);
+  const freshBoxes = riskList.querySelectorAll('input');
+  assert.equal(freshBoxes.every((b) => b.checked === false), true, 're-opening resets all checkboxes');
+  for (const box of freshBoxes) {
+    box.checked = true;
+    box.fire('change');
+  }
+  assert.equal(riskConfirmBtn.disabled, false, 'confirm button enables once all 3 are checked');
+  riskConfirmBtn.fire('click');
+  await flush();
+  assert.equal(riskModal.hidden, true);
+  assert.deepEqual(apiCalls.at(-1).payload, { key: 'sidebarExtensionsSection', value: true });
+
+  // Turning OFF saves immediately without modal
+  const updatedCb = sectionsEl.querySelector('[data-group-id="labs"] [data-row-key="sidebarExtensionsSection"] input');
+  assert.equal(updatedCb.checked, true);
+  updatedCb.checked = false;
+  updatedCb.fire('change');
+  await flush();
+  assert.equal(riskModal.hidden, true, 'turning OFF does not reopen risk modal');
+  assert.deepEqual(apiCalls.at(-1).payload, { key: 'sidebarExtensionsSection', value: false });
+
+  // Verify all 5 locales define complete sidebarChatRisk copy
+  const allTexts = vm.runInContext('TEXTS', ctx);
+  for (const lang of ['zh-CN', 'zh-TW', 'yue', 'en', 'ja']) {
+    const riskCopy = allTexts[lang]?.sidebarChatRisk;
+    assert.ok(riskCopy?.rowBadge && riskCopy?.modalBadge && riskCopy?.title && riskCopy?.subtitle, `${lang} defines risk modal header`);
+    assert.equal(Array.isArray(riskCopy?.items) && riskCopy.items.length, 3, `${lang} defines 3 risk items`);
+    assert.ok(riskCopy?.footnote && riskCopy?.cancel && riskCopy?.confirm, `${lang} defines risk footer/actions`);
+  }
 });

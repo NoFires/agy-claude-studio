@@ -393,8 +393,6 @@ function sanitizeConfig(raw) {
       }
     }
   }
-  // Locked off while sidebar extensions remains a Labs demo.
-  out.sidebarExtensionsSection = false;
   if (!Number.isInteger(out.pollIntervalMs) || out.pollIntervalMs < 250 || out.pollIntervalMs > 60000) {
     out.pollIntervalMs = DEFAULT_CONFIG.pollIntervalMs;
   }

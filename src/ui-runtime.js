@@ -47,25 +47,25 @@
         }
         localStorage.setItem(STORAGE_FILE_CFG_KEY, baseJson);
         localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(merged));
-        return { ...base, ...merged, sidebarExtensionsSection: false };
+        return { ...base, ...merged };
       }
       if (!prevBaseJson) localStorage.setItem(STORAGE_FILE_CFG_KEY, baseJson);
-      return { ...base, ...saved, sidebarExtensionsSection: false };
+      return { ...base, ...saved };
     } catch {
-      return { ...base, sidebarExtensionsSection: false };
+      return { ...base };
     }
   }
 
   function isAllFeaturesDisabled(cfg) {
     // Child settings (ripple, placeholder, page translation, translation depth, effort accent, HUD children under
-    // usageStatsEnabled, compact preset/text and pinned IDs) and locked Labs demos (sidebarExtensionsSection)
-    // have no independent renderer lifecycle when their parent toggle is off. Schema/launcher/channel/polling
-    // settings alone likewise need no renderer hooks.
+    // usageStatsEnabled, compact preset/text and pinned IDs) have no independent renderer lifecycle when their parent
+    // toggle is off. Schema/launcher/channel/polling settings alone likewise need no renderer hooks.
     return cfg.language === 'en' && cfg.palette === 'host' && cfg.homeLayout === 'off' &&
       cfg.stepTimelineStyle === 'off' && cfg.mascot === 'off' && cfg.logoInk === 'host' &&
       cfg.pinRightPane === 'off' && cfg.effortSliderStyle === 'off' &&
       cfg.compactChatLayout !== true && cfg.windowUnreadBadge !== true &&
       cfg.sidebarPolish !== true && cfg.sidebarEmptyCollapse !== true &&
+      cfg.sidebarExtensionsSection !== true &&
       ['glassEffect', 'composerRestyle', 'workedForSummary', 'usageStatsEnabled', 'smoothCaret',
         'sidebarRestyle', 'sidebarCompact', 'compactEnhance', 'periodicSelector', 'orchestratorSwitch',
         'fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu',
@@ -82,7 +82,7 @@
     const attrs = `
       data-ag-cs-bot-key data-ag-cs-cache-key data-ag-cs-caret-host data-ag-cs-caret-typing
       data-ag-cs-caret-visible data-ag-cs-cjk data-ag-cs-composer data-ag-cs-convo-crab data-ag-cs-crab-anchor
-      data-ag-cs-crab-lifted data-ag-cs-crab-tucked data-ag-cs-dock-aux-max data-ag-cs-dock-dragging
+      data-ag-cs-crab-lifted data-ag-cs-crab-tucked data-ag-cs-chat-mode data-ag-cs-dock-aux-max data-ag-cs-dock-chat-mode data-ag-cs-dock-dragging
       data-ag-cs-dock-hidden data-ag-cs-dock-inset data-ag-cs-dock-open data-ag-cs-dock-solo
       data-ag-cs-docked-slot data-ag-cs-effort data-ag-cs-effort-accent data-ag-cs-effort-slider
       data-ag-cs-fork data-ag-cs-fork-tip-owned data-ag-cs-forked data-ag-cs-forked-title
@@ -269,7 +269,6 @@
       } else {
         try { cfg = { ...cfg, ...JSON.parse(localStorage.getItem(STORAGE_SETTINGS_KEY) || '{}') }; } catch {}
       }
-      cfg.sidebarExtensionsSection = false;
       reconcile();
     }
 
@@ -1759,6 +1758,7 @@
         pinnedDockCollapsed: Boolean(pinnedDock.collapsed),
         pinnedDockSolo: Boolean(pinnedDock.soloMode),
         pinnedDockAuxMaximized: Boolean(pinnedDock.auxMaximized),
+        pinnedDockChatMode: Boolean(pinnedDock.chatModeActive),
         pinnedToolbarPlugins: getPinnedToolbarPlugins(),
         hasSmoothCaret: Boolean(document.querySelector('.ag-cs-smooth-caret')),
         hasEffortPopover: Boolean(runtime.openEffortPop && runtime.openEffortPop.isConnected),
