@@ -34,6 +34,7 @@
   let maximizeGen = 0;
   let exitAuxTimer = null;
   let exitAuxGen = 0;
+  let collapsedLeftOnEnter = false;
 
   function chatTipText() {
     const lang = typeof runtime.getLang === 'function' ? runtime.getLang() : 'en';
@@ -438,6 +439,51 @@
     }
   }
 
+  function findLeftSidebarToggle() {
+    const btn = document.querySelector('[data-testid="sidebar-toggle"]');
+    return btn && typeof btn.click === 'function' && !btn.disabled ? btn : null;
+  }
+
+  function isLeftSidebarOpen() {
+    const toggle = findLeftSidebarToggle();
+    const expanded = toggle?.getAttribute?.('aria-expanded');
+    if (expanded === 'true') return true;
+    if (expanded === 'false') return false;
+    const left = pane();
+    if (!left) return false;
+    const wStyle = String(left.style?.width || '').trim();
+    if (wStyle === '0px' || wStyle === '0') return false;
+    const rect = typeof left.getBoundingClientRect === 'function' ? left.getBoundingClientRect() : null;
+    if (rect && Number.isFinite(rect.width)) {
+      if (rect.width <= 4 || rect.right <= 4) return false;
+      return true;
+    }
+    return true;
+  }
+
+  function collapseLeftSidebarForChat() {
+    const toggle = findLeftSidebarToggle();
+    if (!toggle || !isLeftSidebarOpen()) return false;
+    try {
+      toggle.click();
+      collapsedLeftOnEnter = true;
+      return true;
+    } catch {}
+    return false;
+  }
+
+  function restoreLeftSidebarAfterChat() {
+    if (!collapsedLeftOnEnter) return false;
+    collapsedLeftOnEnter = false;
+    const toggle = findLeftSidebarToggle();
+    if (!toggle || isLeftSidebarOpen()) return false;
+    try {
+      toggle.click();
+      return true;
+    } catch {}
+    return false;
+  }
+
   function exitChatMode() {
     if (runtime.destroyed) return false;
     clearMaximizeRetry();
@@ -451,6 +497,7 @@
       }
     }
     if (acted) {
+      restoreLeftSidebarAfterChat();
       const gen = exitAuxGen;
       exitAuxTimer = setTimeout(() => {
         exitAuxTimer = null;
@@ -464,6 +511,7 @@
       const toggleBtn = document.querySelector('[data-testid="toggle-aux-sidebar"]');
       if (toggleBtn && typeof toggleBtn.click === 'function' && !toggleBtn.disabled) {
         try { toggleBtn.click(); } catch {}
+        restoreLeftSidebarAfterChat();
         runtime.scheduleSync?.();
         return true;
       }
@@ -595,6 +643,7 @@
       if (!existing.isActive) {
         try { existing.btn.click(); } catch {}
       }
+      collapseLeftSidebarForChat();
       scheduleNativeMaximize();
       runtime.scheduleSync?.();
       return true;
@@ -604,6 +653,7 @@
       try {
         const opened = opener(GEMINI_CHAT_URL);
         if (opened !== false) {
+          collapseLeftSidebarForChat();
           scheduleNativeMaximize();
           runtime.scheduleSync?.();
           return true;
@@ -638,6 +688,7 @@
   function removeSection() {
     clearMaximizeRetry();
     clearExitAuxRetry();
+    collapsedLeftOnEnter = false;
     if (section) {
       section.node.remove(); // The only sidebar node we remove is our own section.
       section = null;

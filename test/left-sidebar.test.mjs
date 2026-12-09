@@ -312,6 +312,16 @@ test('Chat reuses existing gemini.google.com browser tab, distinguishes non-Chat
     auxHost.setAttribute('data-aux-pane-open', isOpen ? 'false' : 'true');
   };
 
+  let leftOpen = true;
+  let leftToggleClicks = 0;
+  const leftToggleBtn = f.el('button', f.root, { ...f.tid('sidebar-toggle'), 'aria-expanded': 'true' });
+  leftToggleBtn.click = () => {
+    leftToggleClicks += 1;
+    leftOpen = !leftOpen;
+    leftToggleBtn.setAttribute('aria-expanded', leftOpen ? 'true' : 'false');
+    f.left.style.width = leftOpen ? '281px' : '0px';
+  };
+
   // Non-Chat maximized browser tab must NOT activate Chat indicator
   auxHost.setAttribute('data-split-overlaid', 'true');
   f.sync();
@@ -319,24 +329,39 @@ test('Chat reuses existing gemini.google.com browser tab, distinguishes non-Chat
   assert.equal(f.r.isChatBrowserActive(), false, 'github.com browser tab is not Chat browser');
   assert.equal(chatBtn.hasAttribute('aria-current'), false, 'Chat nav button is not highlighted for non-Gemini browser');
 
-  // Clicking Chat reuses existing Gemini tab without calling openUrlInBrowserPane again
+  // Clicking Chat reuses existing Gemini tab without calling openUrlInBrowserPane again and collapses left sidebar
   auxHost.setAttribute('data-split-overlaid', 'false');
   f.click(chatBtn);
   assert.equal(f.browserOpens.length, 0, 'does not spawn a duplicate Gemini browser tab');
   assert.equal(geminiTabClicks, 1, 'activates existing Gemini browser tab');
+  assert.equal(leftToggleClicks, 1, 'collapses left sidebar via native sidebar-toggle on enter');
+  assert.equal(leftOpen, false);
   await new Promise(r => setTimeout(r, 20));
   assert.equal(maxClicks, 1, 'auto-maximizes reused Gemini tab');
   f.sync();
   assert.equal(f.r.isChatBrowserActive(), true);
   assert.equal(chatBtn.getAttribute('aria-current'), 'page');
 
-  // Exiting Chat mode unmaximizes and closes the aux pane back to conversation
+  // Exiting Chat mode unmaximizes, restores left sidebar, and closes the aux pane back to conversation
   assert.equal(f.r.exitChatMode(), true);
   assert.equal(maxClicks, 2);
   assert.equal(auxHost.getAttribute('data-split-overlaid'), 'false');
+  assert.equal(leftToggleClicks, 2, 'restores left sidebar on exit when collapsed by Chat mode');
+  assert.equal(leftOpen, true);
   await new Promise(r => setTimeout(r, 110));
   assert.equal(auxToggleClicks, 1, 'collapses aux pane back to conversation after unmaximize');
   assert.equal(auxHost.getAttribute('data-aux-pane-open'), 'false');
+
+  // If user manually re-opens left sidebar while in Chat mode, exiting does NOT re-collapse it
+  f.click(chatBtn);
+  assert.equal(leftOpen, false);
+  await new Promise(r => setTimeout(r, 20));
+  leftToggleBtn.click(); // user manually re-opens left sidebar
+  assert.equal(leftOpen, true);
+  const clicksBeforeExit = leftToggleClicks;
+  assert.equal(f.r.exitChatMode(), true);
+  assert.equal(leftToggleClicks, clicksBeforeExit, 'does not toggle left sidebar when user already reopened it');
+  assert.equal(leftOpen, true);
 });
 
 test('TanStack Virtual flat list tags project rows and active header, excludes standalone section, and clears on sweep', () => {
