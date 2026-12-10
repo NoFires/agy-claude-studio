@@ -100,7 +100,7 @@ flowchart TD
 | 功能域 | 渲染层 JS (`src/`) | 渲染层样式 (`src/`) | Sidecar 后端 (`sidecars/studio/server/`) | Sidecar 前端 (`sidecars/studio/`) |
 |---|---|---|---|---|
 | 主题配色 / 毛玻璃 / 主框架与首页波纹 | `runtime/theme.js`, `runtime/host-and-home.js`, `ripple-core.js` | `style.css`, `styles/shell-and-home.css`, `styles/glass.css`, `styles/settings.css` | `studio-status.mjs`, `cdp-bridge.mjs` | `ui/styles/theme.css`, `ui/scripts/theme.js` |
-| 三栏常驻 Dock 与侧栏协作 | `runtime/dock.js`, `sidecar-core.js` | `styles/dock.css` | `cdp-bridge.mjs` | `ui/styles/navigation.css`, `ui/scripts/tabs.js` |
+| 三栏常驻 Dock 与侧栏协作 | `runtime/dock.js`, `runtime/extensions-menu.js`, `sidecar-core.js` | `styles/dock.css` | `cdp-bridge.mjs` | `ui/styles/navigation.css`, `ui/scripts/tabs.js` |
 | 左侧项目与侧栏 Chat | `runtime/left-sidebar.js`, `runtime/dock.js` | `styles/left-sidebar.css` | — | — |
 | 输入框布局 / 用量 HUD / 上下文检查 | `runtime/composer-layout.js`, `runtime/composer-hud.js`, `runtime/context-inspector.js`, `usage-core.js` | `styles/composer.css`, `styles/token-hud.css` | `workspace-inspector.mjs`, `workspace-git.mjs` | `ui/styles/inspector.css`, `ui/scripts/inspector.js` |
 | 思考强度滑块 / 打字光标 / 底栏 | `runtime/effort.js`, `runtime/caret-and-footer.js`, `effort-core.js` | `styles/effort-and-caret.css` | — | — |
@@ -158,6 +158,7 @@ flowchart TD
 - `src/runtime/periodic-selector.js` — 元素周期表模型选择器弹窗与快捷键交互。
 - `src/runtime/caret-and-footer.js` — 丝滑打字光标、输入框底部信息栏与快捷预设。
 - `src/runtime/dock.js` — 独立三栏常驻 Claude Studio 侧栏与防遮挡布局；向左侧扩展区提供已发现的面板入口与仅打开式后备。
+- `src/runtime/extensions-menu.js` — 顶栏独立 `[🧩]` 扩展下拉菜单（`headerExtensionsBar`，默认关闭），与 `toolbarPluginPin` 共用钉选列表并支持右侧栏/主面板启动与右键关闭。
 - `src/runtime/left-sidebar.js` — 独立项目导引线、空占位折叠，以及实验室 `Chat` 入口（调用宿主内置浏览器面板打开 Gemini 网页版）；仅对识别的原生结构写入私有标记，不搬动宿主 React 节点。
 - `src/runtime/composer-layout.js` — 输入框布局、主卡片/会话的小螃蟹同步、悬浮胶囊与窄宽适配。原生环读数只写属性；仅对归属明确的手动面板挂载 /compact。程序刷新短暂隐藏自己打开的面板，释放后恢复宿主控制。
 - `src/runtime/page-translation.js` — DOM 增量全局汉化与第三方区域保护跳过。
@@ -166,7 +167,7 @@ flowchart TD
 - `src/runtime/stream-steps.js` — 流式步骤折叠条与汇总；只读 Fiber 获取工具分组计数，以 CSS 伪元素展示。时间线启用时可暂时禁用相邻且等效的匿名会话样式表，不移动宿主节点，停用时恢复。
 - `src/runtime/chat-actions.js` — 对话本地文件链接右键菜单、灯箱交互与 `FILE_MENU_CLS` 边界。
 - `src/runtime/script-output.js` — 本地脚本执行结果在对话区的浮层/卡片展示。
-- `src/ui-runtime.js` — 精简运行时总编排入口：初始化共享上下文、挂载 17 个功能域并导出 `clearRuntimeDom`。`isAllFeaturesDisabled()` 以父开关判断是否休眠：`nativeContextRing` 等 HUD 偏好不独立唤醒运行时；清理同样适用于 CDP 卸载且控制器已不存在的情况。
+- `src/ui-runtime.js` — 精简运行时总编排入口：初始化共享上下文、挂载 18 个功能域并导出 `clearRuntimeDom`。`isAllFeaturesDisabled()` 以父开关判断是否休眠：`nativeContextRing` 等 HUD 偏好不独立唤醒运行时；清理同样适用于 CDP 卸载且控制器已不存在的情况。
 
 ### 3.4 渲染层样式表 (`src/style.css` + `src/styles/*.css`)
 

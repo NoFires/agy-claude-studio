@@ -129,6 +129,7 @@
           cfg.workedForSummary !== false,
           cfg.orchestratorSwitch !== false,
           cfg.toolbarPluginPin !== false,
+          cfg.headerExtensionsBar === true,
           isAnyContextMenuOn(cfg),
           cfg.compactChatLayout === true,
           cfg.windowUnreadBadge === true,

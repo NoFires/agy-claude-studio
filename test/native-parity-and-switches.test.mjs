@@ -64,6 +64,7 @@ const ALL_OFF_CONFIG = {
   thoughtAutoTranslate: false,
   thoughtAutoExpand: false,
   toolbarPluginPin: false,
+  headerExtensionsBar: false,
   quotaAutoRetry: false,
   geminiLoader: false,
 };
@@ -560,6 +561,7 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     'workedForSummary',
     'orchestratorSwitch',
     'toolbarPluginPin',
+    'headerExtensionsBar',
     'fileLinkContextMenu',
     'imageContextMenu',
     'pluginCardContextMenu',
@@ -634,18 +636,18 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
     '0/4 on',
     'homeRipple must not count when homeLayout is off',
   );
-  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/10 on');
+  assert.equal(api.getGroupBadgeInfo('efficiency', ALL_OFF_CONFIG, t, false).text, '0/11 on');
   for (const ctxKey of ['fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu']) {
     assert.equal(
       api.getGroupBadgeInfo('efficiency', { ...ALL_OFF_CONFIG, [ctxKey]: true }, t, false).text,
-      '1/10 on',
+      '1/11 on',
       `single enabled ${ctxKey} counts as 1 composite context menu item`,
     );
     const omitted = { ...ALL_OFF_CONFIG };
     delete omitted[ctxKey];
     assert.equal(
       api.getGroupBadgeInfo('efficiency', omitted, t, false).text,
-      '1/10 on',
+      '1/11 on',
       `omitted ${ctxKey} defaults ON and counts as 1 composite item`,
     );
   }
@@ -657,7 +659,7 @@ test('Sidecar settings UI has 5-locale entries, updated groups, flat sub-rows, a
       pluginCardContextMenu: true,
       fileTreeContextMenu: true,
     }, t, false).text,
-    '1/10 on',
+    '1/11 on',
     'all 4 enabled context menus count as 1 composite item',
   );
   assert.equal(api.getGroupBadgeInfo('thought', ALL_OFF_CONFIG, t, false).text, '0/2 on');

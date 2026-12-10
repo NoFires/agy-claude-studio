@@ -626,3 +626,168 @@ html[data-ag-cs-style][data-ag-cs-sidebar-glass-clarity="high"][data-ag-cs-palet
   color: rgba(245, 247, 252, 0.88);
   filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.36));
 }
+
+/* Optional top-right standalone Extensions ([🧩]) menu (headerExtensionsBar: true)
+   Adapted from 0DNANCY/agy-claude-style (Copyright (c) 2026 0DNANCY, MIT License). */
+.ag-cs-ext-menu-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground, #7a7770);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+  transition: background 120ms ease, color 120ms ease;
+}
+.ag-cs-ext-menu-btn:hover,
+.ag-cs-ext-menu-btn.is-menu-open {
+  background: var(--ag-cs-hover-wash, rgba(128, 128, 128, 0.12));
+  color: var(--foreground, #141413);
+}
+.ag-cs-ext-menu-btn.is-active {
+  color: var(--ag-cs-accent, var(--primary, #d97757));
+}
+
+.ag-cs-ext-popover {
+  position: fixed;
+  z-index: 2147483000;
+  width: 248px;
+  max-height: min(380px, calc(100vh - 72px));
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+  background: var(--popover, var(--card, var(--background, #faf9f5)));
+  color: var(--popover-foreground, var(--foreground, #141413));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-sizing: border-box;
+}
+.ag-cs-ext-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.14));
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground, #7a7770);
+}
+.ag-cs-ext-pop-hint {
+  font-size: 10.5px;
+  font-weight: 450;
+  opacity: 0.85;
+}
+.ag-cs-ext-pop-empty {
+  padding: 12px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted-foreground, #7a7770);
+}
+.ag-cs-ext-pop-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 7px;
+  padding: 2px;
+  transition: background 110ms ease;
+}
+.ag-cs-ext-pop-row:hover {
+  background: var(--ag-cs-hover-wash, rgba(128, 128, 128, 0.1));
+}
+.ag-cs-ext-pop-row.is-active {
+  background: color-mix(in srgb, var(--ag-cs-accent, var(--primary, #d97757)) 10%, transparent);
+}
+.ag-cs-ext-pop-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  text-align: left;
+}
+.ag-cs-ext-ic {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted-foreground, #7a7770);
+}
+.ag-cs-ext-pop-row.is-active .ag-cs-ext-ic {
+  color: var(--ag-cs-accent, var(--primary, #d97757));
+}
+.ag-cs-ext-ic-img {
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  object-fit: contain;
+  display: block;
+}
+.ag-cs-ext-pop-lbl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ag-cs-ext-pop-full {
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground, #7a7770);
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 110ms ease, color 110ms ease;
+}
+.ag-cs-ext-pop-full:hover {
+  background: var(--ag-cs-hover-wash, rgba(128, 128, 128, 0.14));
+  color: var(--foreground, #141413);
+}
+.ag-cs-ext-star {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground, #7a7770);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 110ms ease, background 110ms ease;
+}
+.ag-cs-ext-star:hover:not(:disabled) {
+  background: var(--ag-cs-hover-wash, rgba(128, 128, 128, 0.14));
+  color: var(--foreground, #141413);
+}
+.ag-cs-ext-star.is-pinned {
+  color: var(--ag-cs-accent, var(--primary, #d97757));
+}
+.ag-cs-ext-star:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}

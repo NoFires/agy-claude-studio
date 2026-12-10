@@ -84,6 +84,7 @@ The **Main conversations only** push setting (`suppressChildNotifications` in `n
 | --- | --- | --- | --- |
 | `pinRightPane` | `'studio'` \| `'off'` | `'studio'` | 将 Claude Studio 固定为最右侧独立第三栏 / Pin Claude Studio as independent far-right 3rd column |
 | `toolbarPluginPin` | `boolean` | `true` | 允许在 `⋮ → 插件` 中钉选任意 UI 侧栏插件至对话顶栏 / Allow pinning UI sidecar plugins to titlebar |
+| `headerExtensionsBar` | `boolean` | `false` | *(可选)* 在对话顶栏右侧提供独立 `[🧩]` 扩展下拉菜单，支持一键侧开/主面板打开已装 UI 扩展并与 `pinnedToolbarPlugins` 联动 / Optional standalone `[🧩]` titlebar extensions dropdown sharing `pinnedToolbarPlugins` |
 | `pinnedToolbarPlugins` | `string[]` | `['agy-claude-studio/studio', 'swarm/swarm_board']` | *(由 `⋮ → 插件` `📌` 管理)* 钉选在顶栏 `⋮` 左侧的插件 ID（最多 12 项） / Pinned titlebar plugin IDs |
 | `usageStatsEnabled` | `boolean` | `true` | 内置用量统计总开关（关闭时不覆盖子项偏好） / Master toggle for built-in usage HUD |
 | `inlineStats` | `boolean` | `true` | *(需开启总开关)* 底栏精简统计 / Inline composer usage stats |

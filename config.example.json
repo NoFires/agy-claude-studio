@@ -51,6 +51,7 @@
   "thoughtAutoTranslate": false,
   "thoughtAutoExpand": true,
   "toolbarPluginPin": true,
+  "headerExtensionsBar": false,
   "quotaRingStyle": "claude",
   "quotaAutoRetry": true,
   "receivePrerelease": false,

@@ -65,7 +65,7 @@
       cfg.pinRightPane === 'off' && cfg.effortSliderStyle === 'off' &&
       cfg.compactChatLayout !== true && cfg.windowUnreadBadge !== true &&
       cfg.sidebarPolish !== true && cfg.sidebarEmptyCollapse !== true &&
-      cfg.sidebarExtensionsSection !== true &&
+      cfg.sidebarExtensionsSection !== true && cfg.headerExtensionsBar !== true &&
       ['glassEffect', 'composerRestyle', 'workedForSummary', 'usageStatsEnabled', 'smoothCaret',
         'sidebarRestyle', 'sidebarCompact', 'compactEnhance', 'periodicSelector', 'orchestratorSwitch',
         'fileLinkContextMenu', 'imageContextMenu', 'pluginCardContextMenu', 'fileTreeContextMenu',
@@ -151,7 +151,7 @@
     }
     const nodes = document.querySelectorAll(`
       style#ag-cs-aurora-theme-css, style#ag-token-hud-style, .ag-cs-pinned-dock, .ag-cs-dock-toolbar-btn,
-      .ag-cs-sidebar-extensions, .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-home-panel-seat,
+      .ag-cs-sidebar-extensions, .ag-cs-toolbar-pin-group, .ag-cs-toolbar-pin-btn, .ag-cs-menu-pin-btn, .ag-cs-ext-menu-btn, .ag-cs-ext-popover, .ag-cs-home-panel-seat,
       .ag-cs-ripple-host, .ag-cs-ripple-canvas, .ag-cs-crab, .ag-cs-inline-stats, .ag-cs-periodic-trigger,
       .ag-cs-orch-switch, .ag-cs-ps-backdrop, .ag-cs-ps-drawer, .ag-cs-context-ring, .ag-cs-um-ctx-proxy,
       .ag-cs-native-compact, .ag-cs-ctx-popover, .ag-cs-effort-popover, .ag-cs-smooth-caret, .ag-cs-compact-hint, .ag-cs-compact-plan-card, .ag-cs-turn-bar,
@@ -332,6 +332,7 @@
     getPinnedToolbarPlugins, hydrateToolbarPluginIcons, togglePinnedSidecarPlugin,
     toggleToolbarPluginPin, syncPluginsSubmenuPinButtons, findActiveTitlebarToolbar,
     teardownToolbarPinnedPlugins, syncToolbarPinnedPlugins, setPinnedDockCollapsed,
+    syncHeaderExtensionsMenu, teardownHeaderExtensionsMenu, handleHeaderExtensionsDocClick, handleHeaderExtensionsKeydown,
     syncLeftSidebar, teardownLeftSidebar, onEmptyProjectClick,
     syncPinnedStudioDock, syncStudioActivityDomHint, syncComposers, teardownNativeContext, SETTINGS_SEC_ID, teardownPageTranslate,
     syncPluginDetailTranslateButton, pendingThoughtTranslates, createThoughtCancelledError,
@@ -579,6 +580,7 @@
     syncPinnedStudioDock();
     syncStudioActivityDomHint();
     syncToolbarPinnedPlugins();
+    if (typeof syncHeaderExtensionsMenu === 'function') syncHeaderExtensionsMenu();
     syncPluginsSubmenuPinButtons();
     syncPluginDetailTranslateButton();
     syncThoughtTranslateButtons();
@@ -797,6 +799,7 @@
   }
 
   function onDocClick(ev) {
+    if (typeof handleHeaderExtensionsDocClick === 'function') handleHeaderExtensionsDocClick(ev);
     if (onEmptyProjectClick(ev)) return;
     handleThoughtTriggerClick(ev);
     const effortBadge = findClickedEffortBadge(ev);
@@ -896,6 +899,7 @@
 
   function onDocKeyDown(ev) {
     if (ev.key === 'Escape') {
+      if (typeof handleHeaderExtensionsKeydown === 'function') handleHeaderExtensionsKeydown(ev);
       if (runtime.openPsDrawer) closePeriodicSelector();
       if (runtime.openPopover) closeContextPopover();
       if (runtime.openEffortPop) closeEffortPopover();
@@ -1253,6 +1257,7 @@
         dockSyncQueued = false;
         syncPinnedStudioDock();
         syncToolbarPinnedPlugins();
+        if (typeof syncHeaderExtensionsMenu === 'function') syncHeaderExtensionsMenu();
         if (cfg.sidebarExtensionsSection) syncLeftSidebar();
       });
     } else {
@@ -1262,6 +1267,7 @@
         dockSyncQueued = false;
         syncPinnedStudioDock();
         syncToolbarPinnedPlugins();
+        if (typeof syncHeaderExtensionsMenu === 'function') syncHeaderExtensionsMenu();
         if (cfg.sidebarExtensionsSection) syncLeftSidebar();
       }, 50);
     }
@@ -1790,6 +1796,9 @@
     if (cfg.toolbarPluginPin === false && typeof teardownToolbarPinnedPlugins === 'function') {
       teardownToolbarPinnedPlugins();
     }
+    if (cfg.headerExtensionsBar !== true && typeof teardownHeaderExtensionsMenu === 'function') {
+      teardownHeaderExtensionsMenu();
+    }
     if (cfg.conversationFork === false && typeof teardownConversationFork === 'function') {
       teardownConversationFork();
     }
@@ -1808,6 +1817,7 @@
     for (const fn of [
       teardownPinnedStudioDock,
       teardownToolbarPinnedPlugins,
+      teardownHeaderExtensionsMenu,
       teardownLeftSidebar,
       closePeriodicSelector,
       closeContextPopover,
