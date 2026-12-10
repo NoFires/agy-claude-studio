@@ -298,7 +298,7 @@ test('cdp config schema validates 5-option ringMode, preserves context modes, an
   assert.equal(fallback.nativeContextRing, 'auto');
 });
 
-test('style.css positions v2.38 context-usage-indicator right of Turbo (order 10 < ring order 11) and hides seasonal overlays under composerRestyle', () => {
+test('style.css positions v2.38 context-usage-indicator right of Turbo (order 10 < ring order 11) and aligns seasonal overlays with Tier-1 composerRestyle', () => {
   assert.match(
     STYLE_CSS,
     /html\[data-ag-cs-style\]\[data-ag-cs-composer="on"\]\s+\.agy-composer-footer\s+\[data-testid="context-usage-indicator"\]\s*\{[\s\S]*?order:\s*10\s*!important;/,
@@ -310,8 +310,82 @@ test('style.css positions v2.38 context-usage-indicator right of Turbo (order 10
   );
   assert.match(
     STYLE_CSS,
-    /html\[data-ag-cs-style\]\[data-ag-cs-composer="on"\]\s+\.surface-composer\s*>\s*\[data-testid="holiday-snow-overlay"\],\s*html\[data-ag-cs-style\]\[data-ag-cs-composer="on"\]\s+\.surface-composer-card\s*>\s*\[data-testid="holiday-frost-overlay"\]\s*\{\s*display:\s*none\s*!important;\s*\}/,
+    /html\[data-ag-cs-style\]\[data-ag-cs-composer="on"\]\s+\.surface-composer\s*>\s*\[data-testid="holiday-snow-overlay"\]\s*\{[\s\S]*?top:\s*var\(--ag-cs-snow-top,\s*0px\)\s*!important;/,
   );
+  assert.match(
+    STYLE_CSS,
+    /html\[data-ag-cs-style\]\[data-ag-cs-composer="on"\]\s+\.surface-composer-card\s*>\s*\[data-testid="holiday-frost-overlay"\]\s*\{[\s\S]*?border-radius:\s*14px\s*!important;/,
+  );
+  assert.match(
+    STYLE_CSS,
+    /\[data-ag-cs-host-theme="light"\]\[data-ag-cs-palette\$="-dark"\]\s+\.surface-composer\s*>\s*\[data-testid="holiday-snow-overlay"\]\s*>\s*canvas/,
+  );
+  assert.match(
+    STYLE_CSS,
+    /\[data-ag-cs-host-theme="dark"\]:not\(\[data-ag-cs-palette="host"\]\):not\(\[data-ag-cs-palette\$="-dark"\]\)\s+\.surface-composer-card\s*>\s*\[data-testid="holiday-frost-overlay"\]\s*>\s*canvas/,
+  );
+  assert.ok(cdp.REMOVE_EXPRESSION.includes('--ag-cs-snow-top'), 'REMOVE_EXPRESSION strips --ag-cs-snow-top');
+});
+
+test('seasonal overlay alignment computes --ag-cs-snow-top, restores host inline gap on frost canvas wakeup, and cleans up when composerRestyle turns off', async () => {
+  const dom = createMiniDom();
+  const rafQueue = [];
+  dom.sandbox.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };
+  try {
+    const makeRealStyle = () => {
+      const vals = new Map();
+      const prios = new Map();
+      return {
+        setProperty(k, v, p = '') { vals.set(k, String(v)); if (p) prios.set(k, p); else prios.delete(k); },
+        removeProperty(k) { vals.delete(k); prios.delete(k); },
+        getPropertyValue(k) { return vals.get(k) || ''; },
+        getPropertyPriority(k) { return prios.get(k) || ''; },
+      };
+    };
+    const inputBox = dom.makeEl('div', { attrs: { 'data-testid': 'agent-input-box' } });
+    const composer = dom.makeEl('div', { className: 'surface-composer' });
+    const snow = dom.makeEl('div', { attrs: { 'data-testid': 'holiday-snow-overlay' } });
+    snow.style = makeRealStyle();
+    const banner = dom.makeEl('div', { className: 'home-banner' });
+    const card = dom.makeEl('div', { className: 'surface-composer-card' });
+    card.offsetTop = 36;
+    card.style = makeRealStyle();
+    card.style.setProperty('gap', '10px', 'important');
+
+    const frost = dom.makeEl('div', { attrs: { 'data-testid': 'holiday-frost-overlay' } });
+    const canvas = dom.makeEl('canvas');
+    canvas.width = 300;
+    canvas.height = 150;
+    frost.appendChild(canvas);
+    card.appendChild(frost);
+    composer.appendChild(snow);
+    composer.appendChild(banner);
+    composer.appendChild(card);
+    inputBox.appendChild(composer);
+    dom.body.appendChild(inputBox);
+
+    vm.runInNewContext(
+      cdp.buildInjectExpression({ ...cdp.DEFAULT_CONFIG, composerRestyle: true, mascot: 'off', homeLayout: 'off' }),
+      dom.sandbox,
+    );
+    const stepRaf = () => {
+      const batch = rafQueue.splice(0, rafQueue.length);
+      for (const fn of batch) fn();
+    };
+    stepRaf();
+    assert.equal(snow.style.getPropertyValue('--ag-cs-snow-top'), '36px');
+    assert.equal(card.style.getPropertyValue('gap'), 'calc(var(--ag-cs-composer-gap, 6px) + 1px)');
+    stepRaf();
+    stepRaf();
+    assert.equal(card.style.getPropertyValue('gap'), '10px', 'restores host inline gap value');
+    assert.equal(card.style.getPropertyPriority('gap'), 'important', 'restores host inline gap priority');
+
+    dom.sandbox.window.__agClaudeStudio.refreshConfig({ ...cdp.DEFAULT_CONFIG, composerRestyle: false, mascot: 'off', homeLayout: 'off' });
+    stepRaf();
+    assert.equal(snow.style.getPropertyValue('--ag-cs-snow-top'), '', 'clears --ag-cs-snow-top when composerRestyle is off');
+  } finally {
+    dom.cleanup();
+  }
 });
 
 test('runtime Plan A matrix toggles data-ag-cs-native-ctx-ring and Studio ring cleanly across all combinations', async () => {

@@ -290,6 +290,52 @@
       // 0. Fix Queued-Message, Takeover Q&A Card, Side-Question, and Running-Tasks overlap with Clawd Mascot
       syncCrabClearance(card, inputBox, runtime.cfg.mascot === 'crab' && card === primaryCard);
 
+      // 0b. Align v2.38 seasonal snow ridge with Tier-1 input box when Home toolbar / banner sits above .surface-composer-card
+      // (adapted from 0DNANCY/agy-claude-style, Copyright (c) 2026 0DNANCY, MIT License)
+      const compEl = card.parentElement;
+      if (compEl && compEl.children) {
+        let snowOverlay = null;
+        for (const ch of compEl.children) {
+          if (ch?.getAttribute?.('data-testid') === 'holiday-snow-overlay') {
+            snowOverlay = ch;
+            break;
+          }
+        }
+        if (snowOverlay && snowOverlay.style) {
+          if (runtime.cfg.composerRestyle === false || card.previousElementSibling === snowOverlay) {
+            if (snowOverlay.style.getPropertyValue?.('--ag-cs-snow-top')) {
+              snowOverlay.style.removeProperty('--ag-cs-snow-top');
+            }
+          } else {
+            const topPx = typeof card.offsetTop === 'number' && card.offsetTop > 0 ? Math.round(card.offsetTop) : 0;
+            const nextVal = topPx > 0 ? `${topPx}px` : '';
+            const curVal = snowOverlay.style.getPropertyValue?.('--ag-cs-snow-top') || '';
+            if (nextVal !== curVal) {
+              if (nextVal) snowOverlay.style.setProperty('--ag-cs-snow-top', nextVal);
+              else snowOverlay.style.removeProperty('--ag-cs-snow-top');
+            }
+          }
+        }
+      }
+      if (runtime.cfg.composerRestyle !== false && !card._agCsFrostWoke && typeof requestAnimationFrame === 'function') {
+        const frostCanvas = card.querySelector?.('[data-testid="holiday-frost-overlay"] > canvas');
+        if (frostCanvas && frostCanvas.width === 300 && frostCanvas.height === 150 && card.style?.setProperty) {
+          card._agCsFrostWoke = true;
+          const prevGapVal = card.style.getPropertyValue?.('gap') || '';
+          const prevGapPrio = card.style.getPropertyPriority?.('gap') || '';
+          const nudgeVal = 'calc(var(--ag-cs-composer-gap, 6px) + 1px)';
+          card.style.setProperty('gap', nudgeVal, 'important');
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              if (!card.isConnected) return;
+              if ((card.style.getPropertyValue?.('gap') || '') !== nudgeVal) return;
+              if (prevGapVal) card.style.setProperty('gap', prevGapVal, prevGapPrio);
+              else card.style.removeProperty('gap');
+            });
+          });
+        }
+      }
+
       // 1. Studio placeholder override via attribute + ::before
       const p = card.querySelector('div.relative.w-full p.pointer-events-none');
       if (p) {
